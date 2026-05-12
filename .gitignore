@@ -1,0 +1,18 @@
+# Binaries
+tiny-agent
+tiny-agent-*
+*.exe
+
+# Go
+vendor/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
