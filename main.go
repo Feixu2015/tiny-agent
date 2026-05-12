@@ -1,12 +1,15 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
+
+	"github.com/chzyer/readline"
 )
 
 func main() {
@@ -37,33 +40,41 @@ func main() {
 	client := NewOpenAIClient(*baseURL, apiKey)
 	agent := NewAgent(client, *model, *maxTokens, prompts)
 
-	reader := bufio.NewReader(os.Stdin)
+	rl, err := readline.NewEx(&readline.Config{
+		Prompt:          "> ",
+		HistoryFile:     filepath.Join(os.TempDir(), "tiny-agent-history"),
+		InterruptPrompt: "^C",
+		EOFPrompt:       "exit",
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error initializing readline: %v\n", err)
+		os.Exit(1)
+	}
+	defer rl.Close()
+
 	fmt.Println("Tiny Agent CLI. Type 'exit' to quit, 'clear' to clear history.")
 
 	for {
-		fmt.Print("> ")
-		line, err := reader.ReadString('\n')
+		line, err := rl.Readline()
+		if err == readline.ErrInterrupt {
+			continue
+		}
+		if err == io.EOF {
+			return
+		}
 		if err != nil {
-			break
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			continue
 		}
 
 		input := line
 
 		// Backslash continuation for manual multiline input
-		for strings.HasSuffix(strings.TrimRight(input, "\n"), "\\") {
-			input = strings.TrimSuffix(strings.TrimRight(input, "\n"), "\\") + "\n"
-			fmt.Print("  ")
-			next, err := reader.ReadString('\n')
-			if err != nil {
-				break
-			}
-			input += next
-		}
-
-		// Detect pasted multiline content: if there's more data immediately
-		// available in the buffer, read it all.
-		for reader.Buffered() > 0 {
-			next, err := reader.ReadString('\n')
+		for strings.HasSuffix(input, "\\") {
+			input = strings.TrimSuffix(input, "\\") + "\n"
+			rl.SetPrompt("  ")
+			next, err := rl.Readline()
+			rl.SetPrompt("> ")
 			if err != nil {
 				break
 			}
