@@ -2,7 +2,7 @@
   "mcpServers": {
     "filesystem": {
       "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/Users/feixu/Desktop"]
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp/my-files"]
     }
   }
 }
