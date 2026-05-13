@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"time"
 )
 
 type MCPTool struct {
@@ -74,7 +75,9 @@ func (c *MCPClient) Start(ctx context.Context) error {
 
 	go c.readLoop()
 
-	_, err = c.request(ctx, "initialize", map[string]interface{}{
+	initCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	_, err = c.request(initCtx, "initialize", map[string]interface{}{
 		"protocolVersion": "2024-11-05",
 		"capabilities":    map[string]interface{}{},
 		"clientInfo": map[string]interface{}{

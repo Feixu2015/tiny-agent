@@ -18,7 +18,7 @@ func main() {
 		maxTokens  = flag.Int("max-tokens", 128000, "Maximum context tokens")
 		baseURL    = flag.String("base-url", "https://api.openai.com/v1", "API base URL")
 		promptFile = flag.String("prompt-file", "", "Path to JSON prompt config file")
-		mcpFile    = flag.String("mcp-file", "mcp.json", "Path to JSON MCP config file")
+		mcpFile    = flag.String("mcp-file", "", "Path to JSON MCP config file")
 	)
 	flag.Parse()
 
