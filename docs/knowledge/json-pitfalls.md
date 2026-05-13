@@ -34,7 +34,7 @@
 
 ## 修复方案
 
-将 `ToolCallFunction.Arguments` 类型从 `string` 改为 `json.RawMessage`：
+将 `pkg/api.ToolCallFunction.Arguments` 类型从 `string` 改为 `json.RawMessage`：
 
 ```go
 type ToolCallFunction struct {

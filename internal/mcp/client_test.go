@@ -1,22 +1,24 @@
-package main
+package mcp
 
 import (
 	"context"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"tiny-agent/internal/config"
 )
 
-func TestMCPClient_ListDirectory(t *testing.T) {
+func TestClient_ListDirectory(t *testing.T) {
 	ctx := context.Background()
-	scriptPath, _ := filepath.Abs("test/mock_mcp_server.py")
+	scriptPath, _ := filepath.Abs("../../test/mock_mcp_server.py")
 
-	cfg := MCPServerConfig{
+	cfg := config.MCPServerConfig{
 		Command: "python3",
 		Args:    []string{scriptPath},
 	}
 
-	client := NewMCPClient("mock-fs", cfg)
+	client := NewClient("mock-fs", cfg)
 	if err := client.Start(ctx); err != nil {
 		t.Fatalf("failed to start MCP client: %v", err)
 	}

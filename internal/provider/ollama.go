@@ -1,4 +1,4 @@
-package main
+package provider
 
 import (
 	"bytes"
@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"tiny-agent/pkg/api"
 )
 
 type OllamaClient struct {
@@ -26,7 +28,7 @@ func NewOllamaClient(baseURL string) *OllamaClient {
 	}
 }
 
-func (c *OllamaClient) CreateChatCompletion(ctx context.Context, req ChatCompletionRequest) (*ChatCompletionResponse, error) {
+func (c *OllamaClient) CreateChatCompletion(ctx context.Context, req api.ChatCompletionRequest) (*api.ChatCompletionResponse, error) {
 	ollamaReq := map[string]interface{}{
 		"model":    req.Model,
 		"messages": req.Messages,
@@ -59,9 +61,9 @@ func (c *OllamaClient) CreateChatCompletion(ctx context.Context, req ChatComplet
 	}
 
 	var ollamaResp struct {
-		Model   string  `json:"model"`
-		Message Message `json:"message"`
-		Done    bool    `json:"done"`
+		Model   string      `json:"model"`
+		Message api.Message `json:"message"`
+		Done    bool        `json:"done"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&ollamaResp); err != nil {
 		return nil, err
@@ -77,9 +79,9 @@ func (c *OllamaClient) CreateChatCompletion(ctx context.Context, req ChatComplet
 		}
 	}
 
-	chatResp := &ChatCompletionResponse{
+	chatResp := &api.ChatCompletionResponse{
 		Model: ollamaResp.Model,
-		Choices: []Choice{
+		Choices: []api.Choice{
 			{
 				Message:      ollamaResp.Message,
 				FinishReason: "stop",

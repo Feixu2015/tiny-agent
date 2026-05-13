@@ -2,7 +2,16 @@
 
 ## 单包架构
 
-所有源码放在 `package main`，无内部包拆分。对于 500 行左右的 CLI 工具，这是可读性和维护成本的最佳平衡点。
+采用分层包结构：
+- `cmd/` — CLI 入口
+- `pkg/api/` — 共享类型（Message, ToolCall, ChatCompletionRequest 等）
+- `internal/agent/` — 编排逻辑
+- `internal/provider/` — AI 后端（OpenAI / Ollama）
+- `internal/tool/` — 内置工具
+- `internal/mcp/` — MCP 客户端
+- `internal/config/` — 配置加载
+
+`pkg/api` 作为共享类型层，被 `provider`、`agent`、`tool` 共同引用，避免循环依赖。
 
 ## 工具系统
 
@@ -15,8 +24,8 @@ type Tool struct {
 }
 ```
 
-- 新增工具只需在 `GetTools()` 中追加条目
-- `NewAgent` 自动遍历注册，无需改动 `agent.go` 的注册逻辑
+- 新增工具只需在 `internal/tool/registry.go` 的 `GetTools()` 中追加条目
+- `agent.NewAgent` 自动遍历注册，无需改动 agent 包的注册逻辑
 
 ## ReAct 循环
 

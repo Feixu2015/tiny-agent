@@ -1,4 +1,4 @@
-package main
+package mcp
 
 import (
 	"bufio"
@@ -10,17 +10,20 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+
+	"tiny-agent/internal/config"
+	"tiny-agent/pkg/api"
 )
 
-type MCPTool struct {
+type Tool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"inputSchema"`
 }
 
-type MCPClient struct {
+type Client struct {
 	name    string
-	cfg     MCPServerConfig
+	cfg     config.MCPServerConfig
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
 	scanner *bufio.Scanner
@@ -42,8 +45,8 @@ type jsonRPCError struct {
 	Message string `json:"message"`
 }
 
-func NewMCPClient(name string, cfg MCPServerConfig) *MCPClient {
-	return &MCPClient{
+func NewClient(name string, cfg config.MCPServerConfig) *Client {
+	return &Client{
 		name:    name,
 		cfg:     cfg,
 		nextID:  1,
@@ -51,7 +54,7 @@ func NewMCPClient(name string, cfg MCPServerConfig) *MCPClient {
 	}
 }
 
-func (c *MCPClient) Start(ctx context.Context) error {
+func (c *Client) Start(ctx context.Context) error {
 	c.cmd = exec.CommandContext(ctx, c.cfg.Command, c.cfg.Args...)
 	c.cmd.Env = os.Environ()
 	for k, v := range c.cfg.Env {
@@ -92,7 +95,7 @@ func (c *MCPClient) Start(ctx context.Context) error {
 	return nil
 }
 
-func (c *MCPClient) readLoop() {
+func (c *Client) readLoop() {
 	for c.scanner.Scan() {
 		line := c.scanner.Bytes()
 		var msg jsonRPCMessage
@@ -116,7 +119,7 @@ func (c *MCPClient) readLoop() {
 	}
 }
 
-func (c *MCPClient) request(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
+func (c *Client) request(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
 	c.mu.Lock()
 	id := c.nextID
 	c.nextID++
@@ -151,13 +154,13 @@ func (c *MCPClient) request(ctx context.Context, method string, params interface
 	}
 }
 
-func (c *MCPClient) ListTools(ctx context.Context) ([]MCPTool, error) {
+func (c *Client) ListTools(ctx context.Context) ([]Tool, error) {
 	resp, err := c.request(ctx, "tools/list", nil)
 	if err != nil {
 		return nil, err
 	}
 	var result struct {
-		Tools []MCPTool `json:"tools"`
+		Tools []Tool `json:"tools"`
 	}
 	if err := json.Unmarshal(resp, &result); err != nil {
 		return nil, err
@@ -165,7 +168,7 @@ func (c *MCPClient) ListTools(ctx context.Context) ([]MCPTool, error) {
 	return result.Tools, nil
 }
 
-func (c *MCPClient) CallTool(ctx context.Context, name string, args map[string]interface{}) (string, error) {
+func (c *Client) CallTool(ctx context.Context, name string, args map[string]interface{}) (string, error) {
 	resp, err := c.request(ctx, "tools/call", map[string]interface{}{
 		"name":      name,
 		"arguments": args,
@@ -201,7 +204,7 @@ func (c *MCPClient) CallTool(ctx context.Context, name string, args map[string]i
 	return string(resp), nil
 }
 
-func (c *MCPClient) Close() error {
+func (c *Client) Close() error {
 	if c.stdin != nil {
 		c.stdin.Close()
 	}
@@ -209,4 +212,18 @@ func (c *MCPClient) Close() error {
 		c.cmd.Process.Kill()
 	}
 	return nil
+}
+
+// ConvertMCPTool converts an MCP tool to an OpenAI-compatible ToolDefinition.
+func ConvertMCPTool(server string, t Tool) api.ToolDefinition {
+	var params api.Parameters
+	json.Unmarshal(t.InputSchema, &params)
+	return api.ToolDefinition{
+		Type: "function",
+		Function: api.Function{
+			Name:        server + "__" + t.Name,
+			Description: t.Description,
+			Parameters:  params,
+		},
+	}
 }

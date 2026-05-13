@@ -10,6 +10,10 @@ import (
 	"strings"
 
 	"github.com/chzyer/readline"
+
+	"tiny-agent/internal/agent"
+	"tiny-agent/internal/config"
+	"tiny-agent/internal/provider"
 )
 
 func main() {
@@ -23,7 +27,7 @@ func main() {
 	)
 	flag.Parse()
 
-	var provider Provider
+	var p provider.Provider
 	switch *providerFlag {
 	case "openai":
 		apiKey := os.Getenv("OPENAI_API_KEY")
@@ -34,20 +38,20 @@ func main() {
 		if *baseURL == "" {
 			*baseURL = "https://api.openai.com/v1"
 		}
-		provider = NewOpenAIClient(*baseURL, apiKey)
+		p = provider.NewOpenAIClient(*baseURL, apiKey)
 	case "ollama":
 		if *baseURL == "" {
 			*baseURL = "http://localhost:11434"
 		}
-		provider = NewOllamaClient(*baseURL)
+		p = provider.NewOllamaClient(*baseURL)
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown provider: %s\n", *providerFlag)
 		os.Exit(1)
 	}
 
-	prompts := DefaultPromptConfig()
+	prompts := config.DefaultPromptConfig()
 	if *promptFile != "" {
-		loaded, err := LoadPromptConfig(*promptFile)
+		loaded, err := config.LoadPromptConfig(*promptFile)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Failed to load prompt config: %v\n", err)
 			os.Exit(1)
@@ -55,10 +59,10 @@ func main() {
 		prompts = loaded
 	}
 
-	mcpConfig := MCPConfig{}
+	mcpConfig := config.MCPConfig{}
 	if *mcpFile != "" {
 		if _, err := os.Stat(*mcpFile); err == nil {
-			loaded, err := LoadMCPConfig(*mcpFile)
+			loaded, err := config.LoadMCPConfig(*mcpFile)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Failed to load MCP config: %v\n", err)
 				os.Exit(1)
@@ -67,7 +71,7 @@ func main() {
 		}
 	}
 
-	agent := NewAgent(provider, *model, *maxTokens, prompts, mcpConfig)
+	ag := agent.NewAgent(p, *model, *maxTokens, prompts, mcpConfig)
 
 	rl, err := readline.NewEx(&readline.Config{
 		Prompt:          "> ",
@@ -98,7 +102,6 @@ func main() {
 
 		input := line
 
-		// Backslash continuation for manual multiline input
 		for strings.HasSuffix(input, "\\") {
 			input = strings.TrimSuffix(input, "\\") + "\n"
 			rl.SetPrompt("  ")
@@ -115,14 +118,14 @@ func main() {
 		case "exit", "quit":
 			return
 		case "clear":
-			agent.ClearHistory()
+			ag.ClearHistory()
 			fmt.Println("History cleared.")
 			continue
 		case "":
 			continue
 		}
 
-		resp, err := agent.Run(context.Background(), input)
+		resp, err := ag.Run(context.Background(), input)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			continue

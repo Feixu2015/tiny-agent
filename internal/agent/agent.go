@@ -1,0 +1,174 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"tiny-agent/internal/config"
+	"tiny-agent/internal/mcp"
+	"tiny-agent/internal/provider"
+	"tiny-agent/internal/tool"
+	"tiny-agent/pkg/api"
+)
+
+type Agent struct {
+	provider         provider.Provider
+	model            string
+	maxContextTokens int
+	messages         []api.Message
+	tools            []api.ToolDefinition
+	toolMap          map[string]func(map[string]interface{}) (string, error)
+	estimatedTokens  int
+	prompts          config.PromptConfig
+	mcpClients       map[string]*mcp.Client
+	mcpToolMap       map[string]*mcp.Client
+}
+
+func NewAgent(p provider.Provider, model string, maxTokens int, prompts config.PromptConfig, mcpConfig config.MCPConfig) *Agent {
+	a := &Agent{
+		provider:         p,
+		model:            model,
+		maxContextTokens: maxTokens,
+		messages:         make([]api.Message, 0),
+		toolMap:          make(map[string]func(map[string]interface{}) (string, error)),
+		prompts:          prompts,
+		mcpClients:       make(map[string]*mcp.Client),
+		mcpToolMap:       make(map[string]*mcp.Client),
+	}
+
+	allTools := tool.GetTools()
+	for _, t := range allTools {
+		a.tools = append(a.tools, t.Definition)
+		a.toolMap[t.Definition.Function.Name] = t.Handler
+	}
+
+	ctx := context.Background()
+	for name, cfg := range mcpConfig.MCPServers {
+		mcpClient := mcp.NewClient(name, cfg)
+		if err := mcpClient.Start(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "[mcp] failed to start server %s: %v\n", name, err)
+			continue
+		}
+		a.mcpClients[name] = mcpClient
+		tools, err := mcpClient.ListTools(ctx)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[mcp] failed to list tools from %s: %v\n", name, err)
+			continue
+		}
+		for _, t := range tools {
+			a.tools = append(a.tools, mcp.ConvertMCPTool(name, t))
+			a.mcpToolMap[name+"__"+t.Name] = mcpClient
+			fmt.Fprintf(os.Stderr, "[mcp] registered tool %s__%s from server %s\n", name, t.Name, name)
+		}
+	}
+
+	a.messages = append(a.messages, api.Message{
+		Role:    "system",
+		Content: a.prompts.SystemPrompt,
+	})
+	a.estimatedTokens = estimateTokens(a.messages)
+	return a
+}
+
+func (a *Agent) ClearHistory() {
+	if len(a.messages) > 0 {
+		a.messages = []api.Message{a.messages[0]}
+	}
+	a.estimatedTokens = estimateTokens(a.messages)
+}
+
+func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
+	a.messages = append(a.messages, api.Message{Role: "user", Content: userInput})
+	a.estimatedTokens = estimateTokens(a.messages)
+
+	for {
+		if err := a.maybeCompress(ctx); err != nil {
+			return "", fmt.Errorf("context compression failed: %w", err)
+		}
+
+		req := api.ChatCompletionRequest{
+			Model:    a.model,
+			Messages: a.messages,
+			Tools:    a.tools,
+		}
+
+		resp, err := a.provider.CreateChatCompletion(ctx, req)
+		if err != nil {
+			return "", err
+		}
+		if len(resp.Choices) == 0 {
+			return "", errors.New("no choices in API response")
+		}
+
+		if resp.Usage.TotalTokens > 0 {
+			a.estimatedTokens = resp.Usage.TotalTokens
+		} else {
+			a.estimatedTokens = estimateTokens(a.messages)
+		}
+
+		choice := resp.Choices[0]
+		a.messages = append(a.messages, choice.Message)
+
+		if len(choice.Message.ToolCalls) == 0 {
+			return choice.Message.Content, nil
+		}
+
+		for _, tc := range choice.Message.ToolCalls {
+			result := a.executeToolCall(tc)
+			a.messages = append(a.messages, api.Message{
+				Role:       "tool",
+				Content:    result,
+				ToolCallID: tc.ID,
+			})
+		}
+		a.estimatedTokens = estimateTokens(a.messages)
+	}
+}
+
+func parseToolArguments(raw json.RawMessage) (map[string]interface{}, error) {
+	var args map[string]interface{}
+	if err := json.Unmarshal(raw, &args); err == nil {
+		return args, nil
+	}
+	var str string
+	if err := json.Unmarshal(raw, &str); err == nil {
+		if err := json.Unmarshal([]byte(str), &args); err == nil {
+			return args, nil
+		}
+	}
+	return nil, fmt.Errorf("cannot parse arguments: %s", string(raw))
+}
+
+func (a *Agent) executeToolCall(tc api.ToolCall) string {
+	args, err := parseToolArguments(tc.Function.Arguments)
+	if err != nil {
+		return fmt.Sprintf("Error parsing arguments: %v", err)
+	}
+
+	if mcpClient, ok := a.mcpToolMap[tc.Function.Name]; ok {
+		parts := strings.SplitN(tc.Function.Name, "__", 2)
+		originalName := tc.Function.Name
+		if len(parts) == 2 {
+			originalName = parts[1]
+		}
+		result, err := mcpClient.CallTool(context.Background(), originalName, args)
+		if err != nil {
+			return fmt.Sprintf("Error: %v", err)
+		}
+		return result
+	}
+
+	handler, ok := a.toolMap[tc.Function.Name]
+	if !ok {
+		return fmt.Sprintf("Unknown tool: %s", tc.Function.Name)
+	}
+	result, err := handler(args)
+	if err != nil {
+		return fmt.Sprintf("Error: %v", err)
+	}
+	return result
+}

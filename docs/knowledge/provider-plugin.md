@@ -26,7 +26,7 @@ type Provider interface {
 | Arguments 格式 | JSON string | JSON object |
 | Usage 字段 | 有 | 无（需回退到启发式估算） |
 
-## main.go 分发
+## cmd/main.go 分发
 
 ```go
 switch *providerFlag {
