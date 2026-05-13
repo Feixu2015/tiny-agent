@@ -133,9 +133,23 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 	}
 }
 
-func (a *Agent) executeToolCall(tc ToolCall) string {
+func parseToolArguments(raw json.RawMessage) (map[string]interface{}, error) {
 	var args map[string]interface{}
-	if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
+	if err := json.Unmarshal(raw, &args); err == nil {
+		return args, nil
+	}
+	var str string
+	if err := json.Unmarshal(raw, &str); err == nil {
+		if err := json.Unmarshal([]byte(str), &args); err == nil {
+			return args, nil
+		}
+	}
+	return nil, fmt.Errorf("cannot parse arguments: %s", string(raw))
+}
+
+func (a *Agent) executeToolCall(tc ToolCall) string {
+	args, err := parseToolArguments(tc.Function.Arguments)
+	if err != nil {
 		return fmt.Sprintf("Error parsing arguments: %v", err)
 	}
 
