@@ -14,17 +14,34 @@ import (
 
 func main() {
 	var (
-		model      = flag.String("model", "gpt-4o", "Model name")
-		maxTokens  = flag.Int("max-tokens", 128000, "Maximum context tokens")
-		baseURL    = flag.String("base-url", "https://api.openai.com/v1", "API base URL")
-		promptFile = flag.String("prompt-file", "", "Path to JSON prompt config file")
-		mcpFile    = flag.String("mcp-file", "", "Path to JSON MCP config file")
+		providerFlag = flag.String("provider", "openai", "AI provider: openai or ollama")
+		model        = flag.String("model", "gpt-4o", "Model name")
+		maxTokens    = flag.Int("max-tokens", 128000, "Maximum context tokens")
+		baseURL      = flag.String("base-url", "", "API base URL")
+		promptFile   = flag.String("prompt-file", "", "Path to JSON prompt config file")
+		mcpFile      = flag.String("mcp-file", "", "Path to JSON MCP config file")
 	)
 	flag.Parse()
 
-	apiKey := os.Getenv("OPENAI_API_KEY")
-	if apiKey == "" {
-		fmt.Fprintln(os.Stderr, "OPENAI_API_KEY not set")
+	var provider Provider
+	switch *providerFlag {
+	case "openai":
+		apiKey := os.Getenv("OPENAI_API_KEY")
+		if apiKey == "" {
+			fmt.Fprintln(os.Stderr, "OPENAI_API_KEY not set")
+			os.Exit(1)
+		}
+		if *baseURL == "" {
+			*baseURL = "https://api.openai.com/v1"
+		}
+		provider = NewOpenAIClient(*baseURL, apiKey)
+	case "ollama":
+		if *baseURL == "" {
+			*baseURL = "http://localhost:11434"
+		}
+		provider = NewOllamaClient(*baseURL)
+	default:
+		fmt.Fprintf(os.Stderr, "Unknown provider: %s\n", *providerFlag)
 		os.Exit(1)
 	}
 
@@ -39,17 +56,18 @@ func main() {
 	}
 
 	mcpConfig := MCPConfig{}
-	if _, err := os.Stat(*mcpFile); err == nil {
-		loaded, err := LoadMCPConfig(*mcpFile)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Failed to load MCP config: %v\n", err)
-			os.Exit(1)
+	if *mcpFile != "" {
+		if _, err := os.Stat(*mcpFile); err == nil {
+			loaded, err := LoadMCPConfig(*mcpFile)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Failed to load MCP config: %v\n", err)
+				os.Exit(1)
+			}
+			mcpConfig = loaded
 		}
-		mcpConfig = loaded
 	}
 
-	client := NewOpenAIClient(*baseURL, apiKey)
-	agent := NewAgent(client, *model, *maxTokens, prompts, mcpConfig)
+	agent := NewAgent(provider, *model, *maxTokens, prompts, mcpConfig)
 
 	rl, err := readline.NewEx(&readline.Config{
 		Prompt:          "> ",

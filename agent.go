@@ -10,7 +10,7 @@ import (
 )
 
 type Agent struct {
-	client           *OpenAIClient
+	client           Provider
 	model            string
 	maxContextTokens int
 	messages         []Message
@@ -22,7 +22,7 @@ type Agent struct {
 	mcpToolMap       map[string]*MCPClient
 }
 
-func NewAgent(client *OpenAIClient, model string, maxTokens int, prompts PromptConfig, mcpConfig MCPConfig) *Agent {
+func NewAgent(client Provider, model string, maxTokens int, prompts PromptConfig, mcpConfig MCPConfig) *Agent {
 	a := &Agent{
 		client:           client,
 		model:            model,
