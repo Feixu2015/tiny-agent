@@ -7,7 +7,7 @@ LDFLAGS := -ldflags "-s -w"
 all: build
 
 build:
-	go build $(LDFLAGS) -o $(BINARY) .
+	go build $(LDFLAGS) -o $(BINARY) ./cmd
 
 release:
 	@for pair in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64; do \
@@ -16,7 +16,7 @@ release:
 		output=$(BINARY)-$$GOOS-$$GOARCH; \
 		[ "$$GOOS" = "windows" ] && output=$$output.exe; \
 		echo "Building $$output ..."; \
-		CGO_ENABLED=0 GOOS=$$GOOS GOARCH=$$GOARCH go build $(LDFLAGS) -o $$output .; \
+		CGO_ENABLED=0 GOOS=$$GOOS GOARCH=$$GOARCH go build $(LDFLAGS) -o $$output ./cmd; \
 	done
 
 clean:
