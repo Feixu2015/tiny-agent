@@ -1,0 +1,209 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"sync"
+)
+
+type MCPTool struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema json.RawMessage `json:"inputSchema"`
+}
+
+type MCPClient struct {
+	name    string
+	cfg     MCPServerConfig
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	scanner *bufio.Scanner
+	nextID  int
+	mu      sync.Mutex
+	pending map[int]chan json.RawMessage
+}
+
+type jsonRPCMessage struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      *int            `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *jsonRPCError   `json:"error,omitempty"`
+}
+
+type jsonRPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func NewMCPClient(name string, cfg MCPServerConfig) *MCPClient {
+	return &MCPClient{
+		name:    name,
+		cfg:     cfg,
+		nextID:  1,
+		pending: make(map[int]chan json.RawMessage),
+	}
+}
+
+func (c *MCPClient) Start(ctx context.Context) error {
+	c.cmd = exec.CommandContext(ctx, c.cfg.Command, c.cfg.Args...)
+	c.cmd.Env = os.Environ()
+	for k, v := range c.cfg.Env {
+		c.cmd.Env = append(c.cmd.Env, fmt.Sprintf("%s=%s", k, v))
+	}
+
+	stdin, err := c.cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	stdout, err := c.cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	c.stdin = stdin
+	c.scanner = bufio.NewScanner(stdout)
+
+	if err := c.cmd.Start(); err != nil {
+		return err
+	}
+
+	go c.readLoop()
+
+	_, err = c.request(ctx, "initialize", map[string]interface{}{
+		"protocolVersion": "2024-11-05",
+		"capabilities":    map[string]interface{}{},
+		"clientInfo": map[string]interface{}{
+			"name":    "tiny-agent",
+			"version": "0.0.1",
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("mcp initialize failed: %w", err)
+	}
+
+	return nil
+}
+
+func (c *MCPClient) readLoop() {
+	for c.scanner.Scan() {
+		line := c.scanner.Bytes()
+		var msg jsonRPCMessage
+		if err := json.Unmarshal(line, &msg); err != nil {
+			continue
+		}
+		if msg.ID != nil {
+			c.mu.Lock()
+			ch, ok := c.pending[*msg.ID]
+			delete(c.pending, *msg.ID)
+			c.mu.Unlock()
+			if ok {
+				if msg.Error != nil {
+					ch <- json.RawMessage(fmt.Sprintf(`{"_mcp_error":"%s"}`, msg.Error.Message))
+				} else {
+					ch <- msg.Result
+				}
+				close(ch)
+			}
+		}
+	}
+}
+
+func (c *MCPClient) request(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
+	c.mu.Lock()
+	id := c.nextID
+	c.nextID++
+	ch := make(chan json.RawMessage, 1)
+	c.pending[id] = ch
+	c.mu.Unlock()
+
+	req := map[string]interface{}{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  method,
+		"params":  params,
+	}
+	data, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	data = append(data, '\n')
+
+	if _, err := c.stdin.Write(data); err != nil {
+		return nil, err
+	}
+
+	select {
+	case resp := <-ch:
+		return resp, nil
+	case <-ctx.Done():
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		return nil, ctx.Err()
+	}
+}
+
+func (c *MCPClient) ListTools(ctx context.Context) ([]MCPTool, error) {
+	resp, err := c.request(ctx, "tools/list", nil)
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Tools []MCPTool `json:"tools"`
+	}
+	if err := json.Unmarshal(resp, &result); err != nil {
+		return nil, err
+	}
+	return result.Tools, nil
+}
+
+func (c *MCPClient) CallTool(ctx context.Context, name string, args map[string]interface{}) (string, error) {
+	resp, err := c.request(ctx, "tools/call", map[string]interface{}{
+		"name":      name,
+		"arguments": args,
+	})
+	if err != nil {
+		return "", err
+	}
+
+	var checkErr struct {
+		MCPErr string `json:"_mcp_error"`
+	}
+	json.Unmarshal(resp, &checkErr)
+	if checkErr.MCPErr != "" {
+		return "", fmt.Errorf("MCP error: %s", checkErr.MCPErr)
+	}
+
+	var result struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		IsError bool `json:"isError"`
+	}
+	if err := json.Unmarshal(resp, &result); err != nil {
+		return "", err
+	}
+	if result.IsError {
+		return "", fmt.Errorf("tool returned error: %s", string(resp))
+	}
+	if len(result.Content) > 0 && result.Content[0].Type == "text" {
+		return result.Content[0].Text, nil
+	}
+	return string(resp), nil
+}
+
+func (c *MCPClient) Close() error {
+	if c.stdin != nil {
+		c.stdin.Close()
+	}
+	if c.cmd != nil && c.cmd.Process != nil {
+		c.cmd.Process.Kill()
+	}
+	return nil
+}

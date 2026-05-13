@@ -18,9 +18,11 @@ type Agent struct {
 	toolMap          map[string]func(map[string]interface{}) (string, error)
 	estimatedTokens  int
 	prompts          PromptConfig
+	mcpClients       map[string]*MCPClient
+	mcpToolMap       map[string]*MCPClient
 }
 
-func NewAgent(client *OpenAIClient, model string, maxTokens int, prompts PromptConfig) *Agent {
+func NewAgent(client *OpenAIClient, model string, maxTokens int, prompts PromptConfig, mcpConfig MCPConfig) *Agent {
 	a := &Agent{
 		client:           client,
 		model:            model,
@@ -28,12 +30,44 @@ func NewAgent(client *OpenAIClient, model string, maxTokens int, prompts PromptC
 		messages:         make([]Message, 0),
 		toolMap:          make(map[string]func(map[string]interface{}) (string, error)),
 		prompts:          prompts,
+		mcpClients:       make(map[string]*MCPClient),
+		mcpToolMap:       make(map[string]*MCPClient),
 	}
 
 	allTools := GetTools()
 	for _, t := range allTools {
 		a.tools = append(a.tools, t.Definition)
 		a.toolMap[t.Definition.Function.Name] = t.Handler
+	}
+
+	ctx := context.Background()
+	for name, cfg := range mcpConfig.MCPServers {
+		mcpClient := NewMCPClient(name, cfg)
+		if err := mcpClient.Start(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "[mcp] failed to start server %s: %v\n", name, err)
+			continue
+		}
+		a.mcpClients[name] = mcpClient
+		tools, err := mcpClient.ListTools(ctx)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[mcp] failed to list tools from %s: %v\n", name, err)
+			continue
+		}
+		for _, t := range tools {
+			prefixed := name + "__" + t.Name
+			var params Parameters
+			json.Unmarshal(t.InputSchema, &params)
+			a.tools = append(a.tools, ToolDefinition{
+				Type: "function",
+				Function: Function{
+					Name:        prefixed,
+					Description: t.Description,
+					Parameters:  params,
+				},
+			})
+			a.mcpToolMap[prefixed] = mcpClient
+			fmt.Fprintf(os.Stderr, "[mcp] registered tool %s from server %s\n", prefixed, name)
+		}
 	}
 
 	a.messages = append(a.messages, Message{
@@ -104,6 +138,21 @@ func (a *Agent) executeToolCall(tc ToolCall) string {
 	if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
 		return fmt.Sprintf("Error parsing arguments: %v", err)
 	}
+
+	// Check MCP tools first (prefixed with server__)
+	if mcpClient, ok := a.mcpToolMap[tc.Function.Name]; ok {
+		parts := strings.SplitN(tc.Function.Name, "__", 2)
+		originalName := tc.Function.Name
+		if len(parts) == 2 {
+			originalName = parts[1]
+		}
+		result, err := mcpClient.CallTool(context.Background(), originalName, args)
+		if err != nil {
+			return fmt.Sprintf("Error: %v", err)
+		}
+		return result
+	}
+
 	handler, ok := a.toolMap[tc.Function.Name]
 	if !ok {
 		return fmt.Sprintf("Unknown tool: %s", tc.Function.Name)

@@ -18,6 +18,7 @@ func main() {
 		maxTokens  = flag.Int("max-tokens", 128000, "Maximum context tokens")
 		baseURL    = flag.String("base-url", "https://api.openai.com/v1", "API base URL")
 		promptFile = flag.String("prompt-file", "", "Path to JSON prompt config file")
+		mcpFile    = flag.String("mcp-file", "mcp.json", "Path to JSON MCP config file")
 	)
 	flag.Parse()
 
@@ -37,8 +38,18 @@ func main() {
 		prompts = loaded
 	}
 
+	mcpConfig := MCPConfig{}
+	if _, err := os.Stat(*mcpFile); err == nil {
+		loaded, err := LoadMCPConfig(*mcpFile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to load MCP config: %v\n", err)
+			os.Exit(1)
+		}
+		mcpConfig = loaded
+	}
+
 	client := NewOpenAIClient(*baseURL, apiKey)
-	agent := NewAgent(client, *model, *maxTokens, prompts)
+	agent := NewAgent(client, *model, *maxTokens, prompts, mcpConfig)
 
 	rl, err := readline.NewEx(&readline.Config{
 		Prompt:          "> ",
