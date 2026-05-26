@@ -28,8 +28,8 @@ export OPENAI_API_KEY="sk-..."
 
 ```bash
 ./tiny-agent \
-  -base-url "http://localhost:8000/v1" \
-  -model "qwen2.5-coder" \
+  -base-url "https://api.deepseek.com" \
+  -model "deepseek-v4-flash" \
   -max-tokens 32768
 ```
 
