@@ -15,6 +15,15 @@ import (
 	"tiny-agent/pkg/api"
 )
 
+// StatusHooks 是 Agent 执行过程中暴露给外部的生命周期回调。
+// 各字段均为可选，nil 表示跳过对应事件。
+type StatusHooks struct {
+	// OnToolStart 在每个 tool_call 开始执行时触发，args 为已解析的参数。
+	OnToolStart func(toolName string, args map[string]any)
+	// OnToolEnd 在每个 tool_call 执行完毕后触发，无论成功或失败。
+	OnToolEnd func(toolName string)
+}
+
 type Agent struct {
 	provider         provider.Provider
 	model            string
@@ -26,6 +35,7 @@ type Agent struct {
 	prompts          config.PromptConfig
 	mcpClients       map[string]*mcp.Client
 	mcpToolMap       map[string]*mcp.Client
+	hooks            *StatusHooks
 }
 
 func NewAgent(p provider.Provider, model string, maxTokens int, prompts config.PromptConfig, mcpConfig config.MCPConfig) *Agent {
@@ -74,11 +84,19 @@ func NewAgent(p provider.Provider, model string, maxTokens int, prompts config.P
 	return a
 }
 
+func (a *Agent) SetStatusHooks(h *StatusHooks) {
+	a.hooks = h
+}
+
 func (a *Agent) ClearHistory() {
 	if len(a.messages) > 0 {
 		a.messages = []api.Message{a.messages[0]}
 	}
 	a.estimatedTokens = estimateTokens(a.messages)
+}
+
+func (a *Agent) EstimatedTokens() int {
+	return a.estimatedTokens
 }
 
 func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
@@ -149,6 +167,9 @@ func (a *Agent) executeToolCall(tc api.ToolCall) string {
 		return fmt.Sprintf("Error parsing arguments: %v", err)
 	}
 
+	a.fireToolStart(tc.Function.Name, args)
+	defer a.fireToolEnd(tc.Function.Name)
+
 	if mcpClient, ok := a.mcpToolMap[tc.Function.Name]; ok {
 		parts := strings.SplitN(tc.Function.Name, "__", 2)
 		originalName := tc.Function.Name
@@ -171,4 +192,16 @@ func (a *Agent) executeToolCall(tc api.ToolCall) string {
 		return fmt.Sprintf("Error: %v", err)
 	}
 	return result
+}
+
+func (a *Agent) fireToolStart(name string, args map[string]any) {
+	if a.hooks != nil && a.hooks.OnToolStart != nil {
+		a.hooks.OnToolStart(name, args)
+	}
+}
+
+func (a *Agent) fireToolEnd(name string) {
+	if a.hooks != nil && a.hooks.OnToolEnd != nil {
+		a.hooks.OnToolEnd(name)
+	}
 }

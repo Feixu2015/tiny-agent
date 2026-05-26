@@ -7,6 +7,7 @@ A minimal local coding agent CLI written in Go. It supports OpenAI-compatible AP
 - **OpenAI-compatible API**: Works with OpenAI, Azure, local LLMs (vLLM, Ollama, etc.)
 - **Tool Calling**: 5 built-in tools for file and shell operations
 - **Auto Context Compression**: Automatically summarizes older conversation history when context approaches the limit
+- **Status Bar**: Real-time display of current tool name, arguments, and elapsed time during execution
 - **Zero Dependencies**: Uses only Go standard library
 
 ## Build
@@ -62,3 +63,15 @@ When the estimated token usage reaches 80% of `-max-tokens`, the agent:
 4. Replaces the old block with the generated summary
 
 This allows long coding sessions without manually clearing history.
+
+## Status Bar
+
+During execution, the agent displays a real-time status bar on stderr showing the current tool and elapsed time:
+
+```
+▶ execute_command(command=go test ./...)  ⏱ 3.2s
+```
+
+- Updates every second while a tool is running
+- Disappears automatically when execution completes
+- Only active in a terminal (no-op when stderr is redirected or piped)

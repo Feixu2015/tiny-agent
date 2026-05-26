@@ -8,12 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/chzyer/readline"
 
 	"tiny-agent/internal/agent"
 	"tiny-agent/internal/config"
 	"tiny-agent/internal/provider"
+	"tiny-agent/internal/ui"
 )
 
 func main() {
@@ -73,8 +75,35 @@ func main() {
 
 	ag := agent.NewAgent(p, *model, *maxTokens, prompts, mcpConfig)
 
+	bar := ui.NewStatusBar(os.Stderr)
+	bar.Setup()
+	defer bar.Teardown()
+	bar.SetModel(*model, *maxTokens)
+
+	ag.SetStatusHooks(&agent.StatusHooks{
+		OnToolStart: func(name string, args map[string]any) {
+			bar.SetTool(name, args)
+			bar.Render()
+		},
+		OnToolEnd: func(name string) {
+			bar.SetTool("", nil)
+			bar.Render()
+		},
+	})
+
+	// Permanent ticker: updates elapsed time every second during agent execution
+	go func() {
+		ticker := time.NewTicker(1 * time.Second)
+		defer ticker.Stop()
+		for {
+			<-ticker.C
+			bar.SetTokens(ag.EstimatedTokens())
+			bar.Render()
+		}
+	}()
+
 	rl, err := readline.NewEx(&readline.Config{
-		Prompt:          "> ",
+		Prompt:          "🚀 ",
 		HistoryFile:     filepath.Join(os.TempDir(), "tiny-agent-history"),
 		InterruptPrompt: "^C",
 		EOFPrompt:       "exit",
@@ -84,8 +113,6 @@ func main() {
 		os.Exit(1)
 	}
 	defer rl.Close()
-
-	fmt.Println("Tiny Agent CLI. Type 'exit' to quit, 'clear' to clear history.")
 
 	for {
 		line, err := rl.Readline()
@@ -125,7 +152,9 @@ func main() {
 			continue
 		}
 
+		bar.StartTimer()
 		resp, err := ag.Run(context.Background(), input)
+		bar.StopTimer()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			continue
