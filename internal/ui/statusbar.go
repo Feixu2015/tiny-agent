@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sys/unix"
 )
 
 // StatusBar 是终端底部状态栏渲染器。
@@ -42,11 +41,11 @@ func NewStatusBar(w io.Writer) *StatusBar {
 	if err != nil || fi.Mode()&os.ModeCharDevice == 0 {
 		return s
 	}
-	ws, err := unix.IoctlGetWinsize(int(f.Fd()), unix.TIOCGWINSZ)
-	if err == nil && int(ws.Row) > 2 {
+	rows, cols, ok := getWinsize(int(f.Fd()))
+	if ok && rows > 2 {
 		s.enabled = true
-		s.rows = int(ws.Row)
-		s.cols = int(ws.Col)
+		s.rows = rows
+		s.cols = cols
 	}
 	return s
 }
