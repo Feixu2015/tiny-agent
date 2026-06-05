@@ -20,12 +20,13 @@ import (
 
 func main() {
 	var (
-		providerFlag = flag.String("provider", "openai", "AI provider: openai or ollama")
+		providerFlag = flag.String("provider", "openai", "AI provider: openai, openai-compatible, or ollama")
 		model        = flag.String("model", "gpt-4o", "Model name")
 		maxTokens    = flag.Int("max-tokens", 128000, "Maximum context tokens")
 		baseURL      = flag.String("base-url", "", "API base URL")
 		promptFile   = flag.String("prompt-file", "", "Path to JSON prompt config file")
 		mcpFile      = flag.String("mcp-file", "", "Path to JSON MCP config file")
+		noTools      = flag.Bool("no-tools", false, "Disable all tools (built-in and MCP)")
 	)
 	flag.Parse()
 
@@ -39,6 +40,20 @@ func main() {
 		}
 		if *baseURL == "" {
 			*baseURL = "https://api.openai.com/v1"
+		}
+		p = provider.NewOpenAIClient(*baseURL, apiKey)
+	case "openai-compatible":
+		apiKey := os.Getenv("OPENAI_API_KEY")
+		if apiKey == "" {
+			apiKey = os.Getenv("API_KEY")
+		}
+		if apiKey == "" {
+			fmt.Fprintln(os.Stderr, "API_KEY or OPENAI_API_KEY not set")
+			os.Exit(1)
+		}
+		if *baseURL == "" {
+			fmt.Fprintln(os.Stderr, "base-url is required for openai-compatible provider")
+			os.Exit(1)
 		}
 		p = provider.NewOpenAIClient(*baseURL, apiKey)
 	case "ollama":
@@ -73,7 +88,7 @@ func main() {
 		}
 	}
 
-	ag := agent.NewAgent(p, *model, *maxTokens, prompts, mcpConfig)
+	ag := agent.NewAgent(p, *model, *maxTokens, prompts, mcpConfig, *noTools)
 
 	bar := ui.NewStatusBar(os.Stderr)
 	bar.Setup()
@@ -98,6 +113,7 @@ func main() {
 		for {
 			<-ticker.C
 			bar.SetTokens(ag.EstimatedTokens())
+			bar.SetToolsSupported(ag.ToolsSupported())
 			bar.Render()
 		}
 	}()

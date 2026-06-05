@@ -36,9 +36,10 @@ type Agent struct {
 	mcpClients       map[string]*mcp.Client
 	mcpToolMap       map[string]*mcp.Client
 	hooks            *StatusHooks
+	toolsSupported   *bool // nil=unknown, true=supported, false=unsupported
 }
 
-func NewAgent(p provider.Provider, model string, maxTokens int, prompts config.PromptConfig, mcpConfig config.MCPConfig) *Agent {
+func NewAgent(p provider.Provider, model string, maxTokens int, prompts config.PromptConfig, mcpConfig config.MCPConfig, disableTools bool) *Agent {
 	a := &Agent{
 		provider:         p,
 		model:            model,
@@ -50,30 +51,35 @@ func NewAgent(p provider.Provider, model string, maxTokens int, prompts config.P
 		mcpToolMap:       make(map[string]*mcp.Client),
 	}
 
-	allTools := tool.GetTools()
-	for _, t := range allTools {
-		a.tools = append(a.tools, t.Definition)
-		a.toolMap[t.Definition.Function.Name] = t.Handler
-	}
+	if !disableTools {
+		allTools := tool.GetTools()
+		for _, t := range allTools {
+			a.tools = append(a.tools, t.Definition)
+			a.toolMap[t.Definition.Function.Name] = t.Handler
+		}
 
-	ctx := context.Background()
-	for name, cfg := range mcpConfig.MCPServers {
-		mcpClient := mcp.NewClient(name, cfg)
-		if err := mcpClient.Start(ctx); err != nil {
-			fmt.Fprintf(os.Stderr, "[mcp] failed to start server %s: %v\n", name, err)
-			continue
+		ctx := context.Background()
+		for name, cfg := range mcpConfig.MCPServers {
+			mcpClient := mcp.NewClient(name, cfg)
+			if err := mcpClient.Start(ctx); err != nil {
+				fmt.Fprintf(os.Stderr, "[mcp] failed to start server %s: %v\n", name, err)
+				continue
+			}
+			a.mcpClients[name] = mcpClient
+			tools, err := mcpClient.ListTools(ctx)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "[mcp] failed to list tools from %s: %v\n", name, err)
+				continue
+			}
+			for _, t := range tools {
+				a.tools = append(a.tools, mcp.ConvertMCPTool(name, t))
+				a.mcpToolMap[name+"__"+t.Name] = mcpClient
+				fmt.Fprintf(os.Stderr, "[mcp] registered tool %s__%s from server %s\n", name, t.Name, name)
+			}
 		}
-		a.mcpClients[name] = mcpClient
-		tools, err := mcpClient.ListTools(ctx)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "[mcp] failed to list tools from %s: %v\n", name, err)
-			continue
-		}
-		for _, t := range tools {
-			a.tools = append(a.tools, mcp.ConvertMCPTool(name, t))
-			a.mcpToolMap[name+"__"+t.Name] = mcpClient
-			fmt.Fprintf(os.Stderr, "[mcp] registered tool %s__%s from server %s\n", name, t.Name, name)
-		}
+	} else {
+		f := false
+		a.toolsSupported = &f
 	}
 
 	a.messages = append(a.messages, api.Message{
@@ -99,6 +105,10 @@ func (a *Agent) EstimatedTokens() int {
 	return a.estimatedTokens
 }
 
+func (a *Agent) ToolsSupported() *bool {
+	return a.toolsSupported
+}
+
 func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 	a.messages = append(a.messages, api.Message{Role: "user", Content: userInput})
 	a.estimatedTokens = estimateTokens(a.messages)
@@ -115,8 +125,25 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 		}
 
 		resp, err := a.provider.CreateChatCompletion(ctx, req)
+		if err != nil && a.toolsSupported == nil && len(a.tools) > 0 && isToolsUnsupportedError(err) {
+			fmt.Fprintf(os.Stderr, "[tools probe failed: %v, retrying without tools]\n", err)
+			// 模型不支持 tools，自动降级为不带 tools 重试
+			req.Tools = nil
+			resp, err = a.provider.CreateChatCompletion(ctx, req)
+			if err == nil {
+				f := false
+				a.toolsSupported = &f
+				a.tools = nil
+				fmt.Fprintln(os.Stderr, "[tools auto-disabled: model does not support function calling]")
+			}
+		}
 		if err != nil {
 			return "", err
+		}
+		if a.toolsSupported == nil && len(a.tools) > 0 {
+			t := true
+			a.toolsSupported = &t
+			fmt.Fprintln(os.Stderr, "[tools supported]")
 		}
 		if len(resp.Choices) == 0 {
 			return "", errors.New("no choices in API response")
@@ -204,4 +231,21 @@ func (a *Agent) fireToolEnd(name string) {
 	if a.hooks != nil && a.hooks.OnToolEnd != nil {
 		a.hooks.OnToolEnd(name)
 	}
+}
+
+// isToolsUnsupportedError 判断错误是否由模型/网关不支持 tools 导致。
+func isToolsUnsupportedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	// 第三方兼容网关最常见的表现：直接断开连接
+	if strings.Contains(s, "unexpected EOF") {
+		return true
+	}
+	// 部分网关返回 400/422
+	if strings.Contains(s, "API error 400") || strings.Contains(s, "API error 422") {
+		return true
+	}
+	return false
 }

@@ -26,7 +26,8 @@ type StatusBar struct {
 	maxTok   int
 	curTok   int
 
-	lastLine string // 上次渲染的内容，未变化时跳过 ANSI 写入避免闪烁
+	toolsSupported *bool
+	lastLine       string // 上次渲染的内容，未变化时跳过 ANSI 写入避免闪烁
 }
 
 // NewStatusBar 创建状态栏，检测终端并获取尺寸。
@@ -104,6 +105,11 @@ func (s *StatusBar) SetTokens(cur int) {
 	s.curTok = cur
 }
 
+// SetToolsSupported 更新工具支持状态，nil 表示未知。
+func (s *StatusBar) SetToolsSupported(supported *bool) {
+	s.toolsSupported = supported
+}
+
 // Render 在终端末行渲染状态栏。
 // 布局：左侧任务状态 + 耗时，右侧模型 + token 用量。
 // 一行放不下时仅显示左侧。
@@ -147,7 +153,15 @@ func (s *StatusBar) buildRight() string {
 	}
 	cur := formatTok(s.curTok)
 	max := formatMaxTok(s.maxTok)
-	return fmt.Sprintf("%s  %s/%s", s.model, cur, max)
+	toolStatus := "?"
+	if s.toolsSupported != nil {
+		if *s.toolsSupported {
+			toolStatus = "🔧"
+		} else {
+			toolStatus = "🚫"
+		}
+	}
+	return fmt.Sprintf("%s %s  %s/%s", toolStatus, s.model, cur, max)
 }
 
 func (s *StatusBar) layout(left, right string) string {
