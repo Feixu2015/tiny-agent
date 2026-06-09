@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,14 @@ import (
 )
 
 func main() {
+	logFile, err := os.OpenFile("tiny-agent.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to open log file: %v\n", err)
+		os.Exit(1)
+	}
+	defer logFile.Close()
+	logger := log.New(logFile, "[tiny-agent] ", log.LstdFlags|log.Lmicroseconds)
+
 	var (
 		providerFlag = flag.String("provider", "openai", "AI provider: openai, openai-compatible, or ollama")
 		model        = flag.String("model", "gpt-4o", "Model name")
@@ -35,6 +44,7 @@ func main() {
 	case "openai":
 		apiKey := os.Getenv("OPENAI_API_KEY")
 		if apiKey == "" {
+			logger.Printf("OPENAI_API_KEY not set")
 			fmt.Fprintln(os.Stderr, "OPENAI_API_KEY not set")
 			os.Exit(1)
 		}
@@ -48,10 +58,12 @@ func main() {
 			apiKey = os.Getenv("API_KEY")
 		}
 		if apiKey == "" {
+			logger.Printf("API_KEY or OPENAI_API_KEY not set")
 			fmt.Fprintln(os.Stderr, "API_KEY or OPENAI_API_KEY not set")
 			os.Exit(1)
 		}
 		if *baseURL == "" {
+			logger.Printf("base-url is required for openai-compatible provider")
 			fmt.Fprintln(os.Stderr, "base-url is required for openai-compatible provider")
 			os.Exit(1)
 		}
@@ -62,14 +74,17 @@ func main() {
 		}
 		p = provider.NewOllamaClient(*baseURL)
 	default:
+		logger.Printf("Unknown provider: %s", *providerFlag)
 		fmt.Fprintf(os.Stderr, "Unknown provider: %s\n", *providerFlag)
 		os.Exit(1)
 	}
+	logger.Printf("provider=%s model=%s baseURL=%s", *providerFlag, *model, *baseURL)
 
 	prompts := config.DefaultPromptConfig()
 	if *promptFile != "" {
 		loaded, err := config.LoadPromptConfig(*promptFile)
 		if err != nil {
+			logger.Printf("Failed to load prompt config: %v", err)
 			fmt.Fprintf(os.Stderr, "Failed to load prompt config: %v\n", err)
 			os.Exit(1)
 		}
@@ -81,6 +96,7 @@ func main() {
 		if _, err := os.Stat(*mcpFile); err == nil {
 			loaded, err := config.LoadMCPConfig(*mcpFile)
 			if err != nil {
+				logger.Printf("Failed to load MCP config: %v", err)
 				fmt.Fprintf(os.Stderr, "Failed to load MCP config: %v\n", err)
 				os.Exit(1)
 			}
@@ -88,7 +104,7 @@ func main() {
 		}
 	}
 
-	ag := agent.NewAgent(p, *model, *maxTokens, prompts, mcpConfig, *noTools)
+	ag := agent.NewAgent(p, *model, *maxTokens, prompts, mcpConfig, *noTools, logger)
 
 	bar := ui.NewStatusBar(os.Stderr)
 	bar.Setup()
@@ -125,6 +141,7 @@ func main() {
 		EOFPrompt:       "exit",
 	})
 	if err != nil {
+		logger.Printf("Error initializing readline: %v", err)
 		fmt.Fprintf(os.Stderr, "Error initializing readline: %v\n", err)
 		os.Exit(1)
 	}
@@ -139,6 +156,7 @@ func main() {
 			return
 		}
 		if err != nil {
+			logger.Printf("Readline error: %v", err)
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			continue
 		}
@@ -168,13 +186,16 @@ func main() {
 			continue
 		}
 
+		logger.Printf("user input: %s", input)
 		bar.StartTimer()
 		resp, err := ag.Run(context.Background(), input)
 		bar.StopTimer()
 		if err != nil {
+			logger.Printf("agent error: %v", err)
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			continue
 		}
+		logger.Printf("assistant response: %s", resp)
 		fmt.Println(resp)
 	}
 }

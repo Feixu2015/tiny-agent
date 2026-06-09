@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"log"
 	"strings"
 
 	"tiny-agent/internal/config"
@@ -37,9 +37,10 @@ type Agent struct {
 	mcpToolMap       map[string]*mcp.Client
 	hooks            *StatusHooks
 	toolsSupported   *bool // nil=unknown, true=supported, false=unsupported
+	logger           *log.Logger
 }
 
-func NewAgent(p provider.Provider, model string, maxTokens int, prompts config.PromptConfig, mcpConfig config.MCPConfig, disableTools bool) *Agent {
+func NewAgent(p provider.Provider, model string, maxTokens int, prompts config.PromptConfig, mcpConfig config.MCPConfig, disableTools bool, logger *log.Logger) *Agent {
 	a := &Agent{
 		provider:         p,
 		model:            model,
@@ -49,6 +50,7 @@ func NewAgent(p provider.Provider, model string, maxTokens int, prompts config.P
 		prompts:          prompts,
 		mcpClients:       make(map[string]*mcp.Client),
 		mcpToolMap:       make(map[string]*mcp.Client),
+		logger:           logger,
 	}
 
 	if !disableTools {
@@ -62,19 +64,19 @@ func NewAgent(p provider.Provider, model string, maxTokens int, prompts config.P
 		for name, cfg := range mcpConfig.MCPServers {
 			mcpClient := mcp.NewClient(name, cfg)
 			if err := mcpClient.Start(ctx); err != nil {
-				fmt.Fprintf(os.Stderr, "[mcp] failed to start server %s: %v\n", name, err)
+				a.logger.Printf("[mcp] failed to start server %s: %v", name, err)
 				continue
 			}
 			a.mcpClients[name] = mcpClient
 			tools, err := mcpClient.ListTools(ctx)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "[mcp] failed to list tools from %s: %v\n", name, err)
+				a.logger.Printf("[mcp] failed to list tools from %s: %v", name, err)
 				continue
 			}
 			for _, t := range tools {
 				a.tools = append(a.tools, mcp.ConvertMCPTool(name, t))
 				a.mcpToolMap[name+"__"+t.Name] = mcpClient
-				fmt.Fprintf(os.Stderr, "[mcp] registered tool %s__%s from server %s\n", name, t.Name, name)
+				a.logger.Printf("[mcp] registered tool %s__%s from server %s", name, t.Name, name)
 			}
 		}
 	} else {
@@ -126,7 +128,7 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 
 		resp, err := a.provider.CreateChatCompletion(ctx, req)
 		if err != nil && a.toolsSupported == nil && len(a.tools) > 0 && isToolsUnsupportedError(err) {
-			fmt.Fprintf(os.Stderr, "[tools probe failed: %v, retrying without tools]\n", err)
+			a.logger.Printf("[tools probe failed: %v, retrying without tools]", err)
 			// 模型不支持 tools，自动降级为不带 tools 重试
 			req.Tools = nil
 			resp, err = a.provider.CreateChatCompletion(ctx, req)
@@ -134,7 +136,7 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 				f := false
 				a.toolsSupported = &f
 				a.tools = nil
-				fmt.Fprintln(os.Stderr, "[tools auto-disabled: model does not support function calling]")
+				a.logger.Println("[tools auto-disabled: model does not support function calling]")
 			}
 		}
 		if err != nil {
@@ -143,7 +145,7 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 		if a.toolsSupported == nil && len(a.tools) > 0 {
 			t := true
 			a.toolsSupported = &t
-			fmt.Fprintln(os.Stderr, "[tools supported]")
+			a.logger.Println("[tools supported]")
 		}
 		if len(resp.Choices) == 0 {
 			return "", errors.New("no choices in API response")

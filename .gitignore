@@ -19,3 +19,6 @@ Thumbs.db
 
 # env
 .env
+
+# Logs
+tiny-agent.log

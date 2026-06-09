@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"tiny-agent/pkg/api"
@@ -59,7 +58,7 @@ func (a *Agent) compress(ctx context.Context) error {
 	a.messages = newMessages
 	a.estimatedTokens = estimateTokens(a.messages)
 
-	fmt.Fprintln(os.Stderr, "[context compressed]")
+	a.logger.Println("[context compressed]")
 	return nil
 }
 
