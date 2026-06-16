@@ -38,6 +38,24 @@ export OPENAI_API_KEY="sk-..."
 ./tiny-agent -provider ollama -model qwen2.5-coder:14b
 ```
 
+### 非交互式单次提示词
+
+通过 `-prompt` 指定用户提示词，Agent 会直接调用 AI 并输出结果后退出：
+
+```bash
+./tiny-agent -prompt "请解释这段代码"
+```
+
+### 指定工作目录
+
+通过 `-work-dir` 指定 Agent 的工作目录，内置工具、命令执行和 MCP 子进程都会在该目录下运行：
+
+```bash
+./tiny-agent -work-dir /path/to/project -prompt "请列出当前目录的文件"
+```
+
+注意：`-prompt-file` 与 `-mcp-file` 的路径在程序切换工作目录前解析，建议在这些配置文件使用绝对路径。
+
 ### 自定义端点 / 模型
 
 ```bash

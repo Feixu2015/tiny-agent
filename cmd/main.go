@@ -36,8 +36,25 @@ func main() {
 		promptFile   = flag.String("prompt-file", "", "Path to JSON prompt config file")
 		mcpFile      = flag.String("mcp-file", "", "Path to JSON MCP config file")
 		noTools      = flag.Bool("no-tools", false, "Disable all tools (built-in and MCP)")
+		userPrompt   = flag.String("prompt", "", "User prompt to run once in non-interactive mode")
+		workDir      = flag.String("work-dir", "", "Working directory for the agent")
 	)
 	flag.Parse()
+
+	if *workDir != "" {
+		info, err := os.Stat(*workDir)
+		if err != nil || !info.IsDir() {
+			logger.Printf("Invalid work-dir: %s", *workDir)
+			fmt.Fprintf(os.Stderr, "Invalid work-dir: %s\n", *workDir)
+			os.Exit(1)
+		}
+		if err := os.Chdir(*workDir); err != nil {
+			logger.Printf("Failed to change work-dir: %v", err)
+			fmt.Fprintf(os.Stderr, "Failed to change work-dir: %v\n", err)
+			os.Exit(1)
+		}
+		logger.Printf("work-dir=%s", *workDir)
+	}
 
 	var p provider.Provider
 	switch *providerFlag {
@@ -133,6 +150,21 @@ func main() {
 			bar.Render()
 		}
 	}()
+
+	if *userPrompt != "" {
+		logger.Printf("user prompt: %s", *userPrompt)
+		bar.StartTimer()
+		resp, err := ag.Run(context.Background(), *userPrompt)
+		bar.StopTimer()
+		if err != nil {
+			logger.Printf("agent error: %v", err)
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		logger.Printf("assistant response: %s", resp)
+		fmt.Println(resp)
+		return
+	}
 
 	rl, err := readline.NewEx(&readline.Config{
 		Prompt:          "🚀 ",
