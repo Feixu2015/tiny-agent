@@ -131,10 +131,12 @@ func main() {
 	ag.SetStatusHooks(&agent.StatusHooks{
 		OnToolStart: func(name string, args map[string]any) {
 			bar.SetTool(name, args)
+			bar.SetCounts(ag.APICallCount(), ag.ToolCallCount())
 			bar.Render()
 		},
 		OnToolEnd: func(name string) {
 			bar.SetTool("", nil)
+			bar.SetCounts(ag.APICallCount(), ag.ToolCallCount())
 			bar.Render()
 		},
 	})
@@ -147,6 +149,7 @@ func main() {
 			<-ticker.C
 			bar.SetTokens(ag.EstimatedTokens())
 			bar.SetToolsSupported(ag.ToolsSupported())
+			bar.SetCounts(ag.APICallCount(), ag.ToolCallCount())
 			bar.Render()
 		}
 	}()
@@ -155,6 +158,7 @@ func main() {
 		logger.Printf("user prompt: %s", *userPrompt)
 		bar.StartTimer()
 		resp, err := ag.Run(context.Background(), *userPrompt)
+		bar.SetCounts(ag.APICallCount(), ag.ToolCallCount())
 		bar.StopTimer()
 		if err != nil {
 			logger.Printf("agent error: %v", err)
@@ -170,7 +174,7 @@ func main() {
 		Prompt:          "🚀 ",
 		HistoryFile:     filepath.Join(os.TempDir(), "tiny-agent-history"),
 		InterruptPrompt: "^C",
-		EOFPrompt:       "exit",
+		EOFPrompt:       "/exit",
 	})
 	if err != nil {
 		logger.Printf("Error initializing readline: %v", err)
@@ -208,7 +212,7 @@ func main() {
 
 		input = strings.TrimSpace(input)
 		switch input {
-		case "exit", "quit":
+		case "/exit":
 			return
 		case "clear":
 			ag.ClearHistory()
@@ -221,6 +225,7 @@ func main() {
 		logger.Printf("user input: %s", input)
 		bar.StartTimer()
 		resp, err := ag.Run(context.Background(), input)
+		bar.SetCounts(ag.APICallCount(), ag.ToolCallCount())
 		bar.StopTimer()
 		if err != nil {
 			logger.Printf("agent error: %v", err)

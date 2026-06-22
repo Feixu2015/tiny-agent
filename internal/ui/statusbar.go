@@ -7,24 +7,25 @@ import (
 	"strings"
 	"sync"
 	"time"
-
 )
 
 // StatusBar 是终端底部状态栏渲染器。
 // 通过 ANSI scroll region 将最后一行保留给状态栏，其余行正常滚动。
 type StatusBar struct {
-	mu       sync.Mutex
-	w        io.Writer
-	enabled  bool
-	rows     int
-	cols     int
-	toolName string
-	toolArgs string
-	active   bool
-	startAt  time.Time
-	model    string
-	maxTok   int
-	curTok   int
+	mu        sync.Mutex
+	w         io.Writer
+	enabled   bool
+	rows      int
+	cols      int
+	toolName  string
+	toolArgs  string
+	active    bool
+	startAt   time.Time
+	model     string
+	maxTok    int
+	curTok    int
+	apiCount  int // 累计对话轮次
+	toolCount int // 累计工具调用次数
 
 	toolsSupported *bool
 	lastLine       string // 上次渲染的内容，未变化时跳过 ANSI 写入避免闪烁
@@ -105,6 +106,12 @@ func (s *StatusBar) SetTokens(cur int) {
 	s.curTok = cur
 }
 
+// SetCounts 更新累计对话轮次与工具调用次数（状态栏左侧实时显示）。
+func (s *StatusBar) SetCounts(apiCount, toolCount int) {
+	s.apiCount = apiCount
+	s.toolCount = toolCount
+}
+
 // SetToolsSupported 更新工具支持状态，nil 表示未知。
 func (s *StatusBar) SetToolsSupported(supported *bool) {
 	s.toolsSupported = supported
@@ -137,14 +144,15 @@ func (s *StatusBar) Render() {
 }
 
 func (s *StatusBar) buildLeft() string {
+	counts := fmt.Sprintf("💬%d 🔨%d", s.apiCount, s.toolCount)
 	elapsed := time.Since(s.startAt)
 	if s.toolName != "" {
-		return fmt.Sprintf("▶ %s %s  ⏱ %.1fs", s.toolName, s.toolArgs, elapsed.Seconds())
+		return fmt.Sprintf("▶ %s %s  ⏱ %.1fs  %s", s.toolName, s.toolArgs, elapsed.Seconds(), counts)
 	}
 	if s.active {
-		return fmt.Sprintf("◌ thinking  ⏱ %.1fs", elapsed.Seconds())
+		return fmt.Sprintf("◌ thinking  ⏱ %.1fs  %s", elapsed.Seconds(), counts)
 	}
-	return "⏎ idle"
+	return fmt.Sprintf("⏎ idle  %s", counts)
 }
 
 func (s *StatusBar) buildRight() string {
@@ -167,18 +175,37 @@ func (s *StatusBar) buildRight() string {
 func (s *StatusBar) layout(left, right string) string {
 	if right == "" {
 		if len(left) > s.cols {
-			return left[:s.cols]
+			return truncateBytes(left, s.cols)
 		}
 		return left
 	}
 	if len(left)+2+len(right) > s.cols {
 		if len(left) > s.cols {
-			return left[:s.cols]
+			return truncateBytes(left, s.cols)
 		}
 		return left
 	}
 	pad := s.cols - len(left) - len(right)
 	return left + strings.Repeat(" ", pad) + right
+}
+
+// truncateBytes 返回 s 的最长前缀，使其字节长度不超过 limit，且不会从多字节字符中间截断。
+// 由于 UTF-8 字符的字节数始终 ≥ 其终端列宽，按字节预算截断可保证显示宽度不超过 limit 列。
+func truncateBytes(s string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	if len(s) <= limit {
+		return s
+	}
+	end := 0
+	for i := range s {
+		if i > limit {
+			break
+		}
+		end = i
+	}
+	return s[:end]
 }
 
 func formatTok(n int) string {

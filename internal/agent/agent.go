@@ -38,6 +38,8 @@ type Agent struct {
 	hooks            *StatusHooks
 	toolsSupported   *bool // nil=unknown, true=supported, false=unsupported
 	logger           *log.Logger
+	apiCallCount     int // 累计 LLM 对话轮次（每次模型应答 +1，clear 时归零）
+	toolCallCount    int // 累计工具调用次数（每次执行工具 +1，clear 时归零）
 }
 
 func NewAgent(p provider.Provider, model string, maxTokens int, prompts config.PromptConfig, mcpConfig config.MCPConfig, disableTools bool, logger *log.Logger) *Agent {
@@ -101,10 +103,22 @@ func (a *Agent) ClearHistory() {
 		a.messages = []api.Message{a.messages[0]}
 	}
 	a.estimatedTokens = estimateTokens(a.messages)
+	a.apiCallCount = 0
+	a.toolCallCount = 0
 }
 
 func (a *Agent) EstimatedTokens() int {
 	return a.estimatedTokens
+}
+
+// APICallCount 返回累计的 LLM 对话轮次。
+func (a *Agent) APICallCount() int {
+	return a.apiCallCount
+}
+
+// ToolCallCount 返回累计的工具调用次数。
+func (a *Agent) ToolCallCount() int {
+	return a.toolCallCount
 }
 
 func (a *Agent) ToolsSupported() *bool {
@@ -150,6 +164,7 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 		if len(resp.Choices) == 0 {
 			return "", errors.New("no choices in API response")
 		}
+		a.apiCallCount++
 
 		if resp.Usage.TotalTokens > 0 {
 			a.estimatedTokens = resp.Usage.TotalTokens
@@ -191,6 +206,7 @@ func parseToolArguments(raw json.RawMessage) (map[string]interface{}, error) {
 }
 
 func (a *Agent) executeToolCall(tc api.ToolCall) string {
+	a.toolCallCount++
 	args, err := parseToolArguments(tc.Function.Arguments)
 	if err != nil {
 		return fmt.Sprintf("Error parsing arguments: %v", err)
