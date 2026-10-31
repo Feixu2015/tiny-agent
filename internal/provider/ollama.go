@@ -28,6 +28,13 @@ func NewOllamaClient(baseURL string) *OllamaClient {
 	}
 }
 
+func (c *OllamaClient) Capabilities() Capabilities {
+	// Ollama 0.1.27+ supports tool/function calling; streaming too.
+	return CapTools | CapStreaming
+}
+
+func (c *OllamaClient) Name() string { return "ollama" }
+
 func (c *OllamaClient) CreateChatCompletion(ctx context.Context, req api.ChatCompletionRequest) (*api.ChatCompletionResponse, error) {
 	ollamaReq := map[string]interface{}{
 		"model":    req.Model,

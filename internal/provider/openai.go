@@ -35,6 +35,12 @@ func NewOpenAIClient(baseURL, apiKey string) *OpenAIClient {
 	}
 }
 
+func (c *OpenAIClient) Capabilities() Capabilities {
+	return CapTools | CapStreaming | CapStructured
+}
+
+func (c *OpenAIClient) Name() string { return "openai-compatible" }
+
 func (c *OpenAIClient) CreateChatCompletion(ctx context.Context, req api.ChatCompletionRequest) (*api.ChatCompletionResponse, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -56,7 +62,17 @@ func (c *OpenAIClient) CreateChatCompletion(ctx context.Context, req api.ChatCom
 
 	if resp.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, string(bodyBytes))
+		errMsg := string(bodyBytes)
+		// Detect tool unsupported conditions: model doesn't support function calling
+		if resp.StatusCode == 400 || resp.StatusCode == 422 {
+			lowered := strings.ToLower(errMsg)
+			if strings.Contains(lowered, "tool") || strings.Contains(lowered, "function") ||
+				strings.Contains(lowered, "not support") || strings.Contains(lowered, "unsupported") {
+				// Wrap with sentinel for errors.Is matching
+				return nil, fmt.Errorf("%w: API error %d: %s", ErrUnsupportedTools, resp.StatusCode, errMsg)
+			}
+		}
+		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, errMsg)
 	}
 
 	var chatResp api.ChatCompletionResponse

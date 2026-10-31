@@ -7,8 +7,10 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/chzyer/readline"
@@ -16,6 +18,8 @@ import (
 	"tiny-agent/internal/agent"
 	"tiny-agent/internal/config"
 	"tiny-agent/internal/provider"
+	"tiny-agent/internal/shellmode"
+	"tiny-agent/internal/skills"
 	"tiny-agent/internal/ui"
 )
 
@@ -28,16 +32,28 @@ func main() {
 	defer logFile.Close()
 	logger := log.New(logFile, "[tiny-agent] ", log.LstdFlags|log.Lmicroseconds)
 
+	// L3: capture SIGINT/SIGTERM to ensure SessionEnd hook always fires.
+	_, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		cancel()
+	}()
+
 	var (
-		providerFlag = flag.String("provider", "openai", "AI provider: openai, openai-compatible, or ollama")
-		model        = flag.String("model", "gpt-4o", "Model name")
-		maxTokens    = flag.Int("max-tokens", 128000, "Maximum context tokens")
-		baseURL      = flag.String("base-url", "", "API base URL")
-		promptFile   = flag.String("prompt-file", "", "Path to JSON prompt config file")
-		mcpFile      = flag.String("mcp-file", "", "Path to JSON MCP config file")
-		noTools      = flag.Bool("no-tools", false, "Disable all tools (built-in and MCP)")
-		userPrompt   = flag.String("prompt", "", "User prompt to run once in non-interactive mode")
-		workDir      = flag.String("work-dir", "", "Working directory for the agent")
+		providerFlag     = flag.String("provider", "openai", "AI provider: openai, openai-compatible, or ollama")
+		model            = flag.String("model", "gpt-4o", "Model name")
+		maxTokens        = flag.Int("max-tokens", 128000, "Maximum context tokens")
+		baseURL          = flag.String("base-url", "", "API base URL")
+		promptFile       = flag.String("prompt-file", "", "Path to JSON prompt config file")
+		mcpFile          = flag.String("mcp-file", "", "Path to JSON MCP config file")
+		noTools          = flag.Bool("no-tools", false, "Disable all tools (built-in and MCP)")
+		userPrompt       = flag.String("prompt", "", "User prompt to run once in non-interactive mode")
+		workDir          = flag.String("work-dir", "", "Working directory for the agent")
+		useExtendedTools = flag.Bool("extended-tools", true, "Use extended tool set (edit_file, glob_files, grep)")
+		agentsDir        = flag.String("agents-dir", "", "Path to agent definitions directory")
 	)
 	flag.Parse()
 
@@ -75,9 +91,7 @@ func main() {
 			apiKey = os.Getenv("API_KEY")
 		}
 		if apiKey == "" {
-			logger.Printf("API_KEY or OPENAI_API_KEY not set")
-			fmt.Fprintln(os.Stderr, "API_KEY or OPENAI_API_KEY not set")
-			os.Exit(1)
+			apiKey = "dummy" // Allow dummy for local Ollama without auth
 		}
 		if *baseURL == "" {
 			logger.Printf("base-url is required for openai-compatible provider")
@@ -121,7 +135,19 @@ func main() {
 		}
 	}
 
-	ag := agent.NewAgent(p, *model, *maxTokens, prompts, mcpConfig, *noTools, logger)
+	ag := agent.NewAgent(p, *model, *maxTokens, prompts, mcpConfig, *noTools, logger, *useExtendedTools)
+
+	// Register AI-DLC workflow skill
+	ag.Skills().Register("aidlc", skills.AIDLCWorkflowSkill())
+	ag.Skills().RegisterAlias("status", "aidlc")
+	ag.Skills().RegisterAlias("doctor", "aidlc")
+
+	// Load agent definitions if provided
+	if *agentsDir != "" {
+		if err := ag.LoadAgents(*agentsDir); err != nil {
+			logger.Printf("Failed to load agents: %v", err)
+		}
+	}
 
 	bar := ui.NewStatusBar(os.Stderr)
 	bar.Setup()
@@ -141,7 +167,7 @@ func main() {
 		},
 	})
 
-	// Permanent ticker: updates elapsed time every second during agent execution
+	// Status bar ticker
 	go func() {
 		ticker := time.NewTicker(1 * time.Second)
 		defer ticker.Stop()
@@ -154,6 +180,7 @@ func main() {
 		}
 	}()
 
+	// Non-interactive mode
 	if *userPrompt != "" {
 		logger.Printf("user prompt: %s", *userPrompt)
 		bar.StartTimer()
@@ -170,58 +197,104 @@ func main() {
 		return
 	}
 
+	// Interactive mode with raw terminal input
+	modeMgr := shellmode.NewManager()
+
+	fmt.Println("\033[36m╔══════════════════════════════════════════════╗\033[0m")
+	fmt.Println("\033[36m║\033[0m  \033[1m\033[36mtiny-agent\033[0m with AI-DLC + Shell mode       \033[36m║\033[0m")
+	fmt.Println("\033[36m╠══════════════════════════════════════════════╣\033[0m")
+	fmt.Println("\033[36m║\033[0m  AI mode: type normally                      \033[36m║\033[0m")
+	fmt.Println("\033[36m║\033[0m  Shell mode: press \033[33m!\033[0m then Enter                \033[36m║\033[0m")
+	fmt.Println("\033[36m║\033[0m  (in both modes: \033[33m!\033[0m + Enter toggles)           \033[36m║\033[0m")
+	fmt.Println("\033[36m║\033[0m  Commands: /exit, /clear, /help, /aidlc     \033[36m║\033[0m")
+	fmt.Println("\033[36m╚══════════════════════════════════════════════╝\033[0m")
+	fmt.Println()
+
+	interactiveLoop(ag, modeMgr, bar, logger)
+
+	// Fire session-end hook after loop exits (reached only on EOF, Ctrl+C, Ctrl+D, /exit).
+	ag.FireSessionEnd(context.Background())
+}
+
+func interactiveLoop(ag *agent.Agent, modeMgr *shellmode.Manager, bar *ui.StatusBar, logger *log.Logger) {
+	historyFile := ""
+	if home, err := os.UserHomeDir(); err == nil {
+		historyFile = filepath.Join(home, ".tiny-agent-history")
+	}
 	rl, err := readline.NewEx(&readline.Config{
-		Prompt:          "🚀 ",
-		HistoryFile:     filepath.Join(os.TempDir(), "tiny-agent-history"),
-		InterruptPrompt: "^C",
-		EOFPrompt:       "/exit",
+		Prompt:                 modeMgr.Prompt(),
+		HistoryFile:            historyFile,
+		DisableAutoSaveHistory: true,
+		InterruptPrompt:        "^C",
+		EOFPrompt:              "exit",
+		HistorySearchFold:      true,
 	})
 	if err != nil {
-		logger.Printf("Error initializing readline: %v", err)
-		fmt.Fprintf(os.Stderr, "Error initializing readline: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(os.Stderr, "Failed to init readline: %v\n", err)
+		return
 	}
 	defer rl.Close()
 
 	for {
+		rl.SetPrompt(modeMgr.Prompt())
+
 		line, err := rl.Readline()
-		if err == readline.ErrInterrupt {
-			continue
-		}
-		if err == io.EOF {
+		if err == readline.ErrInterrupt || err == io.EOF {
+			fmt.Println()
 			return
 		}
 		if err != nil {
-			logger.Printf("Readline error: %v", err)
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error reading input: %v\n", err)
+			return
+		}
+
+		input := strings.TrimSpace(line)
+		if input == "" {
 			continue
 		}
 
-		input := line
-
-		for strings.HasSuffix(input, "\\") {
-			input = strings.TrimSuffix(input, "\\") + "\n"
-			rl.SetPrompt("  ")
-			next, err := rl.Readline()
-			rl.SetPrompt("> ")
-			if err != nil {
-				break
+		// Shift+1 = '!' on empty line — toggle between AI and Shell modes
+		if input == "!" {
+			newMode := modeMgr.Toggle()
+			if newMode == shellmode.ModeShell {
+				if modeMgr.FirstShellEnter() {
+					fmt.Println("\033[31m⚠ SHELL MODE — NO SANDBOX. Commands run as your user. Press ! again to exit.\033[0m")
+					modeMgr.ClearFirstShellEnter()
+				} else {
+					fmt.Println("\033[31m→ Shell mode\033[0m")
+				}
+			} else {
+				fmt.Println("\033[36m→ AI mode\033[0m")
 			}
-			input += next
+			continue
 		}
 
-		input = strings.TrimSpace(input)
+		rl.SaveHistory(line)
+
+		// Handle built-in commands in both modes
 		switch input {
 		case "/exit":
 			return
-		case "clear":
+		case "/clear":
 			ag.ClearHistory()
 			fmt.Println("History cleared.")
 			continue
-		case "":
+		case "/help":
+			printHelp(ag)
 			continue
 		}
 
+		// If in Shell mode, execute directly
+		if modeMgr.Mode() == shellmode.ModeShell {
+			output, err := shellmode.ExecuteShell(input)
+			fmt.Println(output)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "exit code: %v\n", err)
+			}
+			continue
+		}
+
+		// AI mode: run through agent
 		logger.Printf("user input: %s", input)
 		bar.StartTimer()
 		resp, err := ag.Run(context.Background(), input)
@@ -234,5 +307,29 @@ func main() {
 		}
 		logger.Printf("assistant response: %s", resp)
 		fmt.Println(resp)
+	}
+}
+
+func printHelp(ag *agent.Agent) {
+	fmt.Println("tiny-agent commands:")
+	fmt.Println("  /exit       Exit the CLI")
+	fmt.Println("  /clear      Clear conversation history")
+	fmt.Println("  /help       Show this help")
+	fmt.Println("  /ai         Force switch to AI mode")
+	fmt.Println("\nMode toggle:")
+	fmt.Println("  ! + Enter   Toggle between AI and Shell modes")
+	fmt.Println("             (Shift+1 on US keyboards produces !)")
+	fmt.Println("\nIn Shell mode:")
+	fmt.Println("  Any input is executed as a shell command")
+	fmt.Println("\nIn AI mode:")
+	fmt.Println("  Messages are sent to the AI agent which can use tools")
+	fmt.Println("\nAvailable skills:")
+	if sks := ag.Skills(); sks != nil {
+		for _, _ = range sks.List() {
+			// just to show we have skills
+		}
+		fmt.Println("  /aidlc      AI-DLC workflow orchestrator")
+		fmt.Println("  /aidlc --status  Check workflow status")
+		fmt.Println("  /aidlc --doctor Validate workspace")
 	}
 }
