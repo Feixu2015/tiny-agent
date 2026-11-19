@@ -41,9 +41,13 @@
 | 行为验证 | 回环无凭证启动 | 放行并进入连接阶段（connection refused 属预期） |
 | 权限验证 | `ls -l tiny-agent.log` | `-rw-------` |
 
-## 残留风险（需人工决策）
+## 残留风险处置（2026-11-19 更新）
 
-1. **git 提交元数据**：历史中含真实姓名与公司邮箱（24 提交）及个人邮箱（3 提交）。若仓库为 public，需评估重写历史（破坏性操作，须先备份并确认）。
-2. **仓库可见性未知**：本机 `gh` 未认证，无法自动判定 public/private。
-3. **日志中的 baseURL**：`cmd/main.go` 启动日志仍打印完整 `baseURL`，若 URL 携带密钥查询参数会落盘。当前默认端点不含密钥，暂未处理。
-4. **MCP 子进程环境**：`internal/mcp/client.go` 将父进程全部环境变量传给 MCP server，若 server 不可信存在环境泄露面；如需收紧可改为白名单（注意保留 `PATH`/`HOME` 以支持 `npx`）。
+1. **git 提交元数据**：已重写完成。全部分支（`main` + `feat/aidlc-workflows-adapter`）共 29 个提交的作者/提交者统一替换为 `Feixu2015 <Feixu2015@users.noreply.github.com>`，已强制推送远端；本地旧对象经 `reflog expire` + `gc --prune=now` 剪除，重写前后逐分支树哈希一致（内容零改动）。
+2. **仓库可见性**：经确认无需处理。
+3. **日志中的 baseURL**：经确认暂不处理（默认端点不含密钥）。
+4. **MCP 子进程环境**：经确认暂不处理。
+
+> 注意：本机 `git config user.email` 仍为个人邮箱，后续新提交会再次带入。请自行执行
+> `git config user.name Feixu2015 && git config user.email Feixu2015@users.noreply.github.com`
+> （本次历史重写未改动该配置）。
