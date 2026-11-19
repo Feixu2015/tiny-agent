@@ -15,6 +15,9 @@ type ToolCall struct {
 	ID       string           `json:"id"`
 	Type     string           `json:"type"`
 	Function ToolCallFunction `json:"function"`
+	// Index is only meaningful in streaming deltas: the position of this
+	// tool call within the assistant message, used to merge partial deltas.
+	Index int `json:"index,omitempty"`
 }
 
 type ToolCallFunction struct {
@@ -48,6 +51,7 @@ type ChatCompletionRequest struct {
 	Model    string           `json:"model"`
 	Messages []Message        `json:"messages"`
 	Tools    []ToolDefinition `json:"tools,omitempty"`
+	Stream   bool             `json:"stream,omitempty"`
 }
 
 type Usage struct {
@@ -69,4 +73,9 @@ type ChatCompletionResponse struct {
 	Model   string   `json:"model"`
 	Choices []Choice `json:"choices"`
 	Usage   Usage    `json:"usage"`
+	// Truncated is set by streaming clients when the connection dropped
+	// mid-generation and only a partial response could be recovered. It is
+	// not part of the wire format; callers should warn instead of treating
+	// the content as a complete answer.
+	Truncated bool `json:"-"`
 }

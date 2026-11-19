@@ -36,25 +36,25 @@ type SessionHooks struct {
 }
 
 type Agent struct {
-	provider         provider.Provider
-	model            string
-	maxContextTokens int
-	messages         []api.Message
-	tools            []api.ToolDefinition
-	toolMap          map[string]func(map[string]interface{}) (string, error)
-	estimatedTokens  int
-	prompts          config.PromptConfig
-	mcpClients       map[string]*mcp.Client
-	mcpToolMap       map[string]*mcp.Client
-	statusHooks      *StatusHooks
-	hookRegistry     *hooks.Registry
-	skillRegistry    *skills.Registry
-	currentSkill     string        // active skill override (e.g. "aidlc")
-	systemPromptStack []string     // stack of system prompt overrides
-	toolsSupported   *bool         // nil=unknown, true=supported, false=unsupported (kept for backward compat; code path still references it)
-	logger           *log.Logger
-	apiCallCount     int
-	toolCallCount    int
+	provider          provider.Provider
+	model             string
+	maxContextTokens  int
+	messages          []api.Message
+	tools             []api.ToolDefinition
+	toolMap           map[string]func(map[string]interface{}) (string, error)
+	estimatedTokens   int
+	prompts           config.PromptConfig
+	mcpClients        map[string]*mcp.Client
+	mcpToolMap        map[string]*mcp.Client
+	statusHooks       *StatusHooks
+	hookRegistry      *hooks.Registry
+	skillRegistry     *skills.Registry
+	currentSkill      string   // active skill override (e.g. "aidlc")
+	systemPromptStack []string // stack of system prompt overrides
+	toolsSupported    *bool    // nil=unknown, true=supported, false=unsupported (kept for backward compat; code path still references it)
+	logger            *log.Logger
+	apiCallCount      int
+	toolCallCount     int
 
 	// ISSUE-011: decisions persist across context compression so critical
 	// architectural decisions made early in the session survive summarization.
@@ -165,6 +165,13 @@ func NewAgent(p provider.Provider, model string, maxTokens int, prompts config.P
 
 func (a *Agent) SetStatusHooks(h *StatusHooks) {
 	a.statusHooks = h
+}
+
+// History returns a copy of the current conversation messages.
+func (a *Agent) History() []api.Message {
+	out := make([]api.Message, len(a.messages))
+	copy(out, a.messages)
+	return out
 }
 
 func (a *Agent) ClearHistory() {
@@ -349,6 +356,7 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 	a.messages = append(a.messages, api.Message{Role: "user", Content: userInput})
 	a.estimatedTokens = estimateTokens(a.messages)
 
+	emptyReplyRetries := 0
 	for {
 		if err := a.maybeCompress(ctx); err != nil {
 			return "", fmt.Errorf("context compression failed: %w", err)
@@ -390,6 +398,10 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 		choice := resp.Choices[0]
 		msg := choice.Message
 
+		if resp.Truncated {
+			a.logger.Printf("[warn] response truncated mid-stream; content may be incomplete")
+		}
+
 		// Fallback: some small/local models emit <tool_call> text instead of
 		// native tool_calls. Parse and execute those before treating the
 		// content as the final answer.
@@ -413,6 +425,17 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 		a.messages = append(a.messages, msg)
 
 		if len(msg.ToolCalls) == 0 {
+			// An empty final reply (some models stall on long tool histories)
+			// would surface as silence. Nudge once by re-asking before giving up.
+			if strings.TrimSpace(msg.Content) == "" && emptyReplyRetries < 1 {
+				emptyReplyRetries++
+				a.logger.Printf("[warn] model returned an empty response, retrying once")
+				a.messages = a.messages[:len(a.messages)-1]
+				continue
+			}
+			if strings.TrimSpace(msg.Content) == "" && emptyReplyRetries >= 1 {
+				return "", errors.New("model returned an empty response")
+			}
 			if a.hookRegistry != nil {
 				// 4.4: pass LLM final content via Detail so decision extractor
 				// (registered as Stop) can parse it.
@@ -588,7 +611,7 @@ func agentSkillHandler(agentMarkdown string) skills.Handler {
 		return skills.Output{
 			Handled:              true,
 			SystemPromptOverride: agentMarkdown,
-			InjectContext: fmt.Sprintf("Agent persona loaded. Args: %v", input.Args),
+			InjectContext:        fmt.Sprintf("Agent persona loaded. Args: %v", input.Args),
 		}, nil
 	}
 }

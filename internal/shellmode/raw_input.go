@@ -39,9 +39,9 @@ type Manager struct {
 // NewManager creates a new mode manager.
 func NewManager() *Manager {
 	return &Manager{
-		mode:           ModeAI,
-		promptAI:       "\033[36m🚀\033[0m ",
-		promptShell:    "\033[31m💻\033[0m ",
+		mode:            ModeAI,
+		promptAI:        "\033[36m🚀\033[0m ",
+		promptShell:     "\033[31m💻\033[0m ",
 		firstShellEnter: true,
 	}
 }
@@ -98,6 +98,18 @@ func ExecuteShell(command string) (string, error) {
 
 // MakeRaw puts the terminal in raw mode (exported).
 func MakeRaw(fd int) (*unix.Termios, error) {
+	return makeRaw(fd, 0)
+}
+
+// MakeRawVTIME puts the terminal in raw mode with a read timeout of
+// vtime*100ms: Read returns after the timeout even with no input.
+// Used by interactive pickers that must distinguish bare Escape from
+// Escape-prefixed arrow key sequences.
+func MakeRawVTIME(fd int, vtime byte) (*unix.Termios, error) {
+	return makeRaw(fd, vtime)
+}
+
+func makeRaw(fd int, vtime byte) (*unix.Termios, error) {
 	oldState, err := unix.IoctlGetTermios(fd, unix.TIOCGETA)
 	if err != nil {
 		return nil, err
@@ -110,7 +122,7 @@ func MakeRaw(fd int) (*unix.Termios, error) {
 	newState.Cflag &^= unix.CSIZE | unix.PARENB
 	newState.Cflag |= unix.CS8
 	newState.Cc[unix.VMIN] = 1
-	newState.Cc[unix.VTIME] = 0
+	newState.Cc[unix.VTIME] = vtime
 
 	if err := unix.IoctlSetTermios(fd, unix.TIOCSETA, &newState); err != nil {
 		return nil, err

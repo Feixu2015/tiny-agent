@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -54,6 +55,8 @@ func main() {
 		workDir          = flag.String("work-dir", "", "Working directory for the agent")
 		useExtendedTools = flag.Bool("extended-tools", true, "Use extended tool set (edit_file, glob_files, grep)")
 		agentsDir        = flag.String("agents-dir", "", "Path to agent definitions directory")
+		resumeSession    = flag.String("resume", "", "Resume a saved session by id (see -list-sessions)")
+		listSessions     = flag.Bool("list-sessions", false, "List saved sessions and exit")
 	)
 	flag.Parse()
 
@@ -135,6 +138,23 @@ func main() {
 		}
 	}
 
+	if *listSessions {
+		ids, err := agent.ListSessions()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		if len(ids) == 0 {
+			fmt.Println("No saved sessions.")
+			return
+		}
+		fmt.Println("Saved sessions:")
+		for _, id := range ids {
+			fmt.Printf("  %s\n", id)
+		}
+		return
+	}
+
 	ag := agent.NewAgent(p, *model, *maxTokens, prompts, mcpConfig, *noTools, logger, *useExtendedTools)
 
 	// Register AI-DLC workflow skill
@@ -147,6 +167,22 @@ func main() {
 		if err := ag.LoadAgents(*agentsDir); err != nil {
 			logger.Printf("Failed to load agents: %v", err)
 		}
+	}
+
+	// Session persistence: every interactive conversation is auto-saved
+	// (after each turn) to ~/.tiny-agent/sessions/<id>.json and can be
+	// resumed with -resume <id>.
+	sessionID := time.Now().Format("20060102-150405")
+	if *resumeSession != "" {
+		n, err := ag.LoadSession(*resumeSession)
+		if err != nil {
+			logger.Printf("Failed to resume session: %v", err)
+			fmt.Fprintf(os.Stderr, "Failed to resume session: %v\n", err)
+			os.Exit(1)
+		}
+		sessionID = *resumeSession
+		logger.Printf("resumed session %s (%d messages)", sessionID, n)
+		fmt.Printf("\033[36mSession resumed: %s (%d messages, %d API calls)\033[0m\n", sessionID, n, ag.APICallCount())
 	}
 
 	bar := ui.NewStatusBar(os.Stderr)
@@ -210,13 +246,37 @@ func main() {
 	fmt.Println("\033[36m╚══════════════════════════════════════════════╝\033[0m")
 	fmt.Println()
 
-	interactiveLoop(ag, modeMgr, bar, logger)
+	interactiveLoop(ag, modeMgr, bar, logger, &sessionID)
 
 	// Fire session-end hook after loop exits (reached only on EOF, Ctrl+C, Ctrl+D, /exit).
 	ag.FireSessionEnd(context.Background())
 }
 
-func interactiveLoop(ag *agent.Agent, modeMgr *shellmode.Manager, bar *ui.StatusBar, logger *log.Logger) {
+func interactiveLoop(ag *agent.Agent, modeMgr *shellmode.Manager, bar *ui.StatusBar, logger *log.Logger, sessionID *string) {
+	// saveSession persists the current conversation so it survives crashes
+	// and Ctrl+C, not just a clean /exit. Sessions without any user input are
+	// not persisted, so empty runs never overwrite a previous session file.
+	saveSession := func() (string, bool) {
+		hasUser := false
+		for _, m := range ag.History() {
+			if m.Role == "user" {
+				hasUser = true
+				break
+			}
+		}
+		if !hasUser {
+			logger.Printf("skip saving session %s: no user input", *sessionID)
+			return "", false
+		}
+		path, err := ag.SaveSession(*sessionID)
+		if err != nil {
+			logger.Printf("failed to save session: %v", err)
+			return "", false
+		}
+		logger.Printf("session saved: %s", path)
+		return path, true
+	}
+
 	historyFile := ""
 	if home, err := os.UserHomeDir(); err == nil {
 		historyFile = filepath.Join(home, ".tiny-agent-history")
@@ -228,12 +288,24 @@ func interactiveLoop(ag *agent.Agent, modeMgr *shellmode.Manager, bar *ui.Status
 		InterruptPrompt:        "^C",
 		EOFPrompt:              "exit",
 		HistorySearchFold:      true,
+		Stdin:                  io.NopCloser(shellmode.NewPasteReader(os.Stdin)),
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to init readline: %v\n", err)
 		return
 	}
 	defer rl.Close()
+	// Bracketed paste lets the terminal wrap multi-line pastes so they can be
+	// captured as a single message instead of submitting one line at a time.
+	shellmode.EnableBracketedPaste(os.Stdout)
+	defer shellmode.DisableBracketedPaste(os.Stdout)
+	// Save on every exit path of the loop (/exit, Ctrl+C, Ctrl+D, errors)
+	// and remind the user how to resume this session later.
+	defer func() {
+		if _, ok := saveSession(); ok {
+			fmt.Printf("\033[36mSession saved. Resume with: tiny-agent -resume %s\033[0m\n", *sessionID)
+		}
+	}()
 
 	for {
 		rl.SetPrompt(modeMgr.Prompt())
@@ -248,7 +320,7 @@ func interactiveLoop(ag *agent.Agent, modeMgr *shellmode.Manager, bar *ui.Status
 			return
 		}
 
-		input := strings.TrimSpace(line)
+		input := strings.TrimSpace(shellmode.RestorePaste(line))
 		if input == "" {
 			continue
 		}
@@ -277,10 +349,55 @@ func interactiveLoop(ag *agent.Agent, modeMgr *shellmode.Manager, bar *ui.Status
 			return
 		case "/clear":
 			ag.ClearHistory()
+			saveSession()
 			fmt.Println("History cleared.")
+			continue
+		case "/save":
+			path, ok := saveSession()
+			if !ok {
+				fmt.Println("Nothing to save: no user input in this session.")
+				continue
+			}
+			fmt.Printf("Session saved: %s (resume with: tiny-agent -resume %s)\n", path, *sessionID)
 			continue
 		case "/help":
 			printHelp(ag)
+			continue
+		case "/history":
+			// Pick a saved session and restore its context to continue it.
+			id, workDir, ok := pickSession()
+			if ok {
+				saveSession() // keep the old session tied to its own directory
+				if workDir != "" {
+					if cwd, _ := os.Getwd(); cwd != workDir {
+						if err := os.Chdir(workDir); err != nil {
+							fmt.Fprintf(os.Stderr, "Failed to switch to session directory %s: %v\n", workDir, err)
+							continue
+						}
+						fmt.Printf("\033[36m→ Working directory: %s\033[0m\n", workDir)
+					}
+				}
+				n, err := ag.LoadSession(id)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "Failed to load session: %v\n", err)
+					continue
+				}
+				*sessionID = id
+				bar.SetCounts(ag.APICallCount(), ag.ToolCallCount())
+				bar.Render()
+				fmt.Printf("\033[36mSession restored: %s (%d messages, %d API calls)\033[0m\n", id, n, ag.APICallCount())
+			}
+			continue
+		}
+		// "/history view [N]" — show messages of the current session
+		if fields := strings.Fields(input); len(fields) >= 2 && fields[0] == "/history" && fields[1] == "view" {
+			n := 20
+			if len(fields) == 3 {
+				if parsed, err := strconv.Atoi(fields[2]); err == nil && parsed > 0 {
+					n = parsed
+				}
+			}
+			printHistory(ag, n)
 			continue
 		}
 
@@ -307,13 +424,187 @@ func interactiveLoop(ag *agent.Agent, modeMgr *shellmode.Manager, bar *ui.Status
 		}
 		logger.Printf("assistant response: %s", resp)
 		fmt.Println(resp)
+		saveSession()
 	}
+}
+
+func printHistory(ag *agent.Agent, limit int) {
+	msgs := ag.History()
+	if len(msgs) == 0 {
+		fmt.Println("No history.")
+		return
+	}
+	start := 0
+	if len(msgs) > limit {
+		start = len(msgs) - limit
+	}
+	for i := start; i < len(msgs); i++ {
+		m := msgs[i]
+		switch {
+		case m.Role == "system":
+			fmt.Printf("%3d \033[90m[system]\033[0m %s\n", i, truncateLine(m.Content, 100))
+		case m.Role == "user":
+			fmt.Printf("%3d \033[33m[user]\033[0m %s\n", i, truncateLine(m.Content, 200))
+		case m.Role == "assistant" && len(m.ToolCalls) > 0:
+			for _, tc := range m.ToolCalls {
+				fmt.Printf("%3d \033[36m[tool call]\033[0m %s %s\n", i, tc.Function.Name, truncateLine(string(tc.Function.Arguments), 120))
+			}
+			if m.Content != "" {
+				fmt.Printf("    \033[36m[assistant]\033[0m %s\n", truncateLine(m.Content, 200))
+			}
+		case m.Role == "assistant":
+			fmt.Printf("%3d \033[32m[assistant]\033[0m %s\n", i, truncateLine(m.Content, 200))
+		case m.Role == "tool":
+			fmt.Printf("%3d \033[35m[tool result]\033[0m %s\n", i, truncateLine(m.Content, 120))
+		default:
+			fmt.Printf("%3d [%s] %s\n", i, m.Role, truncateLine(m.Content, 120))
+		}
+	}
+	fmt.Printf("(%d/%d messages, ~%d tokens)\n", len(msgs)-start, len(msgs), ag.EstimatedTokens())
+}
+
+// pickSession shows an interactive session list and lets the user pick one
+// with arrow keys (or j/k) and Enter. Only sessions belonging to the current
+// working directory (or one of its subdirectories) are shown; subdirectory
+// sessions are marked with their relative path. Returns the selected session
+// id and its recorded working directory, or ("", "", false) when cancelled
+// or when no matching sessions exist.
+func pickSession() (string, string, bool) {
+	summaries, err := agent.DescribeSessions()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to list sessions: %v\n", err)
+		return "", "", false
+	}
+
+	cwd, _ := os.Getwd()
+	sep := string(os.PathSeparator)
+	// Keep sessions of the current directory and its subdirectories.
+	// Sessions with no recorded work_dir (written by older builds) are
+	// treated as current-directory sessions.
+	visible := summaries[:0:0]
+	for _, s := range summaries {
+		if s.WorkDir == "" || s.WorkDir == cwd || strings.HasPrefix(s.WorkDir, cwd+sep) {
+			visible = append(visible, s)
+		}
+	}
+	if len(visible) == 0 {
+		fmt.Println("No saved sessions for this directory.")
+		return "", "", false
+	}
+
+	const maxShown = 15
+	shown := visible
+	truncated := false
+	if len(shown) > maxShown {
+		shown = shown[:maxShown]
+		truncated = true
+	}
+
+	fd := int(os.Stdin.Fd())
+	oldState, err := shellmode.MakeRawVTIME(fd, 2) // 0.2s read timeout
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to set raw mode: %v\n", err)
+		return "", "", false
+	}
+	defer shellmode.Restore(fd, oldState)
+
+	render := func(cursor int) {
+		fmt.Print("\033[2K\r\033[36mSelect a session (↑/↓ or j/k, Enter=restore, q/Esc=cancel)\033[0m\r\n")
+		for i, s := range shown {
+			marker := ""
+			if s.WorkDir != "" && s.WorkDir != cwd {
+				if rel, err := filepath.Rel(cwd, s.WorkDir); err == nil {
+					marker = " \033[33m[" + rel + "]\033[0m"
+				}
+			}
+			line := fmt.Sprintf("  %2d  %s  %s  (%d msgs)%s  %s",
+				i+1, s.ID, s.ModifiedAt.Format("2006-01-02 15:04"), s.MessageCount, marker, s.FirstUser)
+			line = truncateLine(line, 110)
+			if i == cursor {
+				fmt.Printf("\033[7m\033[36m%s\033[0m\r\n", line)
+			} else {
+				fmt.Printf("  %s\r\n", line)
+			}
+		}
+		if truncated {
+			fmt.Printf("  ... and %d more\r\n", len(visible)-maxShown)
+		}
+	}
+
+	listLines := len(shown) + 1
+	if truncated {
+		listLines++
+	}
+	clearList := func() { fmt.Printf("\x1b[%dA\x1b[J", listLines) }
+
+	cursor := 0
+	render(cursor)
+	buf := make([]byte, 16)
+	for {
+		n, err := os.Stdin.Read(buf)
+		if err != nil {
+			break
+		}
+		if n == 0 { // VTIME expired after a lone Escape
+			clearList()
+			return "", "", false
+		}
+		action := ""
+		b := buf[:n]
+		for i := 0; i < len(b); i++ {
+			c := b[i]
+			switch {
+			case c == 'q' || c == 0x03:
+				clearList()
+				return "", "", false
+			case c == '\r':
+				clearList()
+				return shown[cursor].ID, shown[cursor].WorkDir, true
+			case c == 'j':
+				action = "down"
+			case c == 'k':
+				action = "up"
+			case c == 0x1b:
+				if i+2 < len(b) && b[i+1] == '[' {
+					if b[i+2] == 'B' {
+						action = "down"
+					} else if b[i+2] == 'A' {
+						action = "up"
+					}
+					i += 2
+				}
+			}
+		}
+		if action == "down" && cursor < len(shown)-1 {
+			cursor++
+			fmt.Printf("\x1b[%dA", listLines)
+			render(cursor)
+		} else if action == "up" && cursor > 0 {
+			cursor--
+			fmt.Printf("\x1b[%dA", listLines)
+			render(cursor)
+		}
+	}
+	clearList()
+	return "", "", false
+}
+
+// truncateLine collapses whitespace/newlines and truncates s for single-line display.
+func truncateLine(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > max {
+		return s[:max] + "…"
+	}
+	return s
 }
 
 func printHelp(ag *agent.Agent) {
 	fmt.Println("tiny-agent commands:")
 	fmt.Println("  /exit       Exit the CLI")
 	fmt.Println("  /clear      Clear conversation history")
+	fmt.Println("  /save       Save the current session to disk")
+	fmt.Println("  /history    Pick a saved session (↑/↓, Enter) and continue it")
+	fmt.Println("  /history view [N]  Show messages of the current session")
 	fmt.Println("  /help       Show this help")
 	fmt.Println("  /ai         Force switch to AI mode")
 	fmt.Println("\nMode toggle:")
@@ -323,6 +614,7 @@ func printHelp(ag *agent.Agent) {
 	fmt.Println("  Any input is executed as a shell command")
 	fmt.Println("\nIn AI mode:")
 	fmt.Println("  Messages are sent to the AI agent which can use tools")
+	fmt.Println("  Multi-line text: just paste it — it is sent as one message")
 	fmt.Println("\nAvailable skills:")
 	if sks := ag.Skills(); sks != nil {
 		for _, _ = range sks.List() {
