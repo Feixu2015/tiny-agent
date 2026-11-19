@@ -91,7 +91,7 @@ func (a *Agent) SaveSession(id string) (string, error) {
 	if dir == "" {
 		return "", fmt.Errorf("cannot determine sessions directory")
 	}
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", fmt.Errorf("cannot create sessions dir: %w", err)
 	}
 	data, err := a.Serialize(id)
@@ -100,7 +100,7 @@ func (a *Agent) SaveSession(id string) (string, error) {
 	}
 	path := filepath.Join(dir, id+".json")
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0644); err != nil {
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
 		return "", fmt.Errorf("write session file: %w", err)
 	}
 	if err := os.Rename(tmp, path); err != nil {

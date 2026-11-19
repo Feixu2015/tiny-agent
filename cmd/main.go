@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -24,8 +25,23 @@ import (
 	"tiny-agent/internal/ui"
 )
 
+// isLoopbackBaseURL reports whether the base URL points at the local machine.
+// Credential-less access is permitted only for loopback gateways (for example a
+// local Ollama shim); remote endpoints must present a key.
+func isLoopbackBaseURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	switch u.Hostname() {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return false
+}
+
 func main() {
-	logFile, err := os.OpenFile("tiny-agent.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+	logFile, err := os.OpenFile("tiny-agent.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to open log file: %v\n", err)
 		os.Exit(1)
@@ -93,12 +109,16 @@ func main() {
 		if apiKey == "" {
 			apiKey = os.Getenv("API_KEY")
 		}
-		if apiKey == "" {
-			apiKey = "dummy" // Allow dummy for local Ollama without auth
-		}
 		if *baseURL == "" {
 			logger.Printf("base-url is required for openai-compatible provider")
 			fmt.Fprintln(os.Stderr, "base-url is required for openai-compatible provider")
+			os.Exit(1)
+		}
+		// Keyless access is allowed only for loopback gateways (e.g. a local
+		// Ollama shim). Remote endpoints must present a credential.
+		if apiKey == "" && !isLoopbackBaseURL(*baseURL) {
+			logger.Printf("OPENAI_API_KEY or API_KEY not set (required for non-loopback base-url)")
+			fmt.Fprintln(os.Stderr, "OPENAI_API_KEY or API_KEY not set (required for non-loopback base-url)")
 			os.Exit(1)
 		}
 		p = provider.NewOpenAIClient(*baseURL, apiKey)
