@@ -159,3 +159,7 @@ Agent 可以自动调用以下内置工具：
   "compression_prompt": "Summarize the following conversation concisely..."
 }
 ```
+
+## 许可证
+
+本项目采用私有许可证，保留所有权利。未经版权所有者事先书面许可，不得使用、复制、修改或分发本软件。详见 [LICENSE](LICENSE)。
