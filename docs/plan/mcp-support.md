@@ -64,18 +64,18 @@ MCP `inputSchema` is JSON Schema. Map to OpenAI `Parameters`:
   "mcpServers": {
     "filesystem": {
       "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/Users/feixu/Desktop"]
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/allowed-dir"]
     }
   }
 }
 ```
 
 ## Critical Files to Create/Modify
-1. `/Users/feixu/Downloads/tiny-agent/mcp.go` — new
-2. `/Users/feixu/Downloads/tiny-agent/config.go` — extend with MCP types and loader
-3. `/Users/feixu/Downloads/tiny-agent/agent.go` — integrate MCP clients, prefixed tool names, dual dispatch
-4. `/Users/feixu/Downloads/tiny-agent/main.go` — add `-mcp-file` flag, pass config to NewAgent
-5. `/Users/feixu/Downloads/tiny-agent/mcp.json` — example config file
+1. `mcp.go` — new
+2. `config.go` — extend with MCP types and loader
+3. `agent.go` — integrate MCP clients, prefixed tool names, dual dispatch
+4. `main.go` — add `-mcp-file` flag, pass config to NewAgent
+5. `mcp.json` — example config file
 
 ## Verification
 1. Build: `go build ./...`

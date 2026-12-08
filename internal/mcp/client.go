@@ -30,6 +30,10 @@ type Client struct {
 	nextID  int
 	mu      sync.Mutex
 	pending map[int]chan json.RawMessage
+
+	// L1: cancel + done for readLoop lifecycle.
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 type jsonRPCMessage struct {
@@ -51,11 +55,16 @@ func NewClient(name string, cfg config.MCPServerConfig) *Client {
 		cfg:     cfg,
 		nextID:  1,
 		pending: make(map[int]chan json.RawMessage),
+		done:    make(chan struct{}),
 	}
 }
 
 func (c *Client) Start(ctx context.Context) error {
-	c.cmd = exec.CommandContext(ctx, c.cfg.Command, c.cfg.Args...)
+	// L1: derive a cancellable sub-context so we can stop readLoop on Close().
+	mcpCtx, cancel := context.WithCancel(ctx)
+	c.cancel = cancel
+
+	c.cmd = exec.CommandContext(mcpCtx, c.cfg.Command, c.cfg.Args...)
 	c.cmd.Env = os.Environ()
 	for k, v := range c.cfg.Env {
 		c.cmd.Env = append(c.cmd.Env, fmt.Sprintf("%s=%s", k, v))
@@ -63,23 +72,26 @@ func (c *Client) Start(ctx context.Context) error {
 
 	stdin, err := c.cmd.StdinPipe()
 	if err != nil {
+		cancel()
 		return err
 	}
 	stdout, err := c.cmd.StdoutPipe()
 	if err != nil {
+		cancel()
 		return err
 	}
 	c.stdin = stdin
 	c.scanner = bufio.NewScanner(stdout)
 
 	if err := c.cmd.Start(); err != nil {
+		cancel()
 		return err
 	}
 
-	go c.readLoop()
+	go c.readLoop(mcpCtx)
 
-	initCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
+	initCtx, cancelInit := context.WithTimeout(mcpCtx, 30*time.Second)
+	defer cancelInit()
 	_, err = c.request(initCtx, "initialize", map[string]interface{}{
 		"protocolVersion": "2024-11-05",
 		"capabilities":    map[string]interface{}{},
@@ -89,14 +101,24 @@ func (c *Client) Start(ctx context.Context) error {
 		},
 	})
 	if err != nil {
+		c.Close()
 		return fmt.Errorf("mcp initialize failed: %w", err)
 	}
 
 	return nil
 }
 
-func (c *Client) readLoop() {
-	for c.scanner.Scan() {
+func (c *Client) readLoop(ctx context.Context) {
+	defer close(c.done)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		if !c.scanner.Scan() {
+			return
+		}
 		line := c.scanner.Bytes()
 		var msg jsonRPCMessage
 		if err := json.Unmarshal(line, &msg); err != nil {
@@ -205,12 +227,36 @@ func (c *Client) CallTool(ctx context.Context, name string, args map[string]inte
 }
 
 func (c *Client) Close() error {
+	// L1/L3: signal readLoop to stop, then wait for it to exit.
+	if c.cancel != nil {
+		c.cancel()
+	}
 	if c.stdin != nil {
 		c.stdin.Close()
 	}
 	if c.cmd != nil && c.cmd.Process != nil {
 		c.cmd.Process.Kill()
 	}
+
+	// L3: wait for readLoop goroutine to exit (bounded by 2s).
+	if c.done != nil {
+		select {
+		case <-c.done:
+		case <-time.After(2 * time.Second):
+		// readLoop didn't exit in time — scanner is likely blocked on
+		// a read from a hung subprocess. The cmd.Process.Kill() above
+		// will eventually unblock the pipe. Log and proceed.
+		}
+	}
+
+	// Fail any pending requests so request() returns promptly.
+	c.mu.Lock()
+	for id, ch := range c.pending {
+		close(ch)
+		delete(c.pending, id)
+	}
+	c.mu.Unlock()
+
 	return nil
 }
 

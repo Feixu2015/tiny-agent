@@ -20,5 +20,9 @@ Thumbs.db
 # env
 .env
 
+# Local config: mcp.json may carry per-server credentials in mcpServers.*.env.
+# Use mcp.json.example as the tracked template.
+mcp.json
+
 # Logs
 tiny-agent.log

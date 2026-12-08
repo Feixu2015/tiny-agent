@@ -112,6 +112,8 @@ Agent 可以自动调用以下内置工具：
 }
 ```
 
+模板见 `mcp.json.example`。真实配置文件 `mcp.json` 已加入 `.gitignore`（其 `env` 字段可承载密钥），请自行从模板复制创建，不要把凭证提交进仓库。
+
 ## 上下文压缩
 
 当估计的 token 使用量达到 `-max-tokens` 的 80% 时，Agent 会：
